@@ -1,0 +1,37 @@
+name: fetch-sources
+on:
+  workflow_dispatch:
+
+jobs:
+  fetch:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Prepare
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq aria2
+          mkdir -p out
+
+      - name: Kernel source
+        run: |
+          aria2c -s16 -x16 -k1M --file-allocation=none --console-log-level=warn \
+            -o out/common.zip \
+            "https://github.com/cctv18/android_kernel_oneplus_mt6991/archive/refs/heads/oneplus/mt6991_v_15.0.2_ace5_ultra_6.6.89.zip"
+          ls -lh out/common.zip
+
+      - name: Clang toolchain
+        run: |
+          aria2c -s16 -x16 -k1M --file-allocation=none --console-log-level=warn \
+            -o out/clang.zip \
+            "https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/clang-r510928.zip"
+          aria2c -s16 -x16 -k1M --file-allocation=none --console-log-level=warn \
+            -o out/build-tools.zip \
+            "https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/build-tools.zip"
+          ls -lh out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sources
+          path: out/*
+          compression-level: 0
+          retention-days: 3
