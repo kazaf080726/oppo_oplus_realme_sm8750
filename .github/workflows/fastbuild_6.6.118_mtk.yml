@@ -327,32 +327,27 @@ jobs:
           grep -Rn '^KSU_VERSION' common/drivers/kernelsu/Kbuild common/drivers/kernelsu/Makefile 2>/dev/null | head || true
 
       - name: 修正 AVC 兼容探测（对齐内核真实签名）
-        if: inputs.ksu_type == 'sukisu'
         run: |
           cd kernel_workspace
           f=common/drivers/kernelsu/kbuild-config/compat.mk
-          if [ ! -f "$f" ]; then
-            echo "::error::找不到 $f"
-            exit 1
-          fi
-          echo "修改前："
-          grep -n 'KSU_COMPAT_HAS_SELINUX_STATE' "$f" || true
+          if [ ! -f "$f" ]; then echo "compat.mk not found, skip"; exit 0; fi
           python3 - <<'PY'
           p = 'common/drivers/kernelsu/kbuild-config/compat.mk'
           s = open(p).read()
-          old = 'grep -q "struct selinux_state " $(srctree)/security/selinux/include/security.h'
-          new = r'grep -q "struct selinux_state \*state, u32 ssid" $(srctree)/security/selinux/include/avc.h'
-          if old in s:
-              s = s.replace(old, new, 1)
-              open(p, 'w').write(s)
-              print('compat probe updated: state struct presence -> real avc_has_perm signature')
-          elif new in s:
-              print('compat probe already updated')
-          else:
-              raise SystemExit('compat probe pattern not found')
+          # 去掉早期错误兜底（给 make 变量赋值对 C 编译无效）
+          s = s.replace('KSU_COMPAT_HAS_SELINUX_STATE := y\n', '')
+          block = '''
+          # fallback: avc_has_perm 声明可能折行，squash 后再判断是否带 selinux_state
+          KSU_AVC_STATE := $(shell sed -n '/^int avc_has_perm/,/;/p' $(srctree)/security/selinux/include/avc.h 2>/dev/null | tr -d '\\n' | grep -c "struct selinux_state")
+          ifeq ($(KSU_AVC_STATE),1)
+          CFLAGS_core/init.o += -DKSU_COMPAT_HAS_SELINUX_STATE
+          endif
+          '''
+          if 'KSU_AVC_STATE' not in s:
+              s += block
+          open(p, 'w').write(s)
+          print('compat fallback written')
           PY
-          echo "修改后："
-          grep -n 'KSU_COMPAT_HAS_SELINUX_STATE' "$f" || true
 
       - name: 启用 Seccomp 过滤模式
         run: |
@@ -535,9 +530,10 @@ jobs:
             echo "CONFIG_TCP_CONG_BRUTAL=y" >> ./common/arch/arm64/configs/gki_defconfig
             if [[ "${{ github.event.inputs.bbr_enable }}" == "default" ]]; then
               echo "正在将BBR设为默认拥塞控制算法..."
-              echo "CONFIG_DEFAULT_TCP_CONG=bbr" >> ./common/arch/arm64/configs/gki_defconfig
+              # DEFAULT_TCP_CONG 是无 prompt 的 string，defconfig 赋值会被 Kconfig 忽略，只能改 Kconfig 默认值
+              sed -i '/^config DEFAULT_TCP_CONG$/{s/^config DEFAULT_TCP_CONG$/config DEFAULT_TCP_CONG\n\tdefault "bbr"/}' ./common/net/ipv4/Kconfig
             else
-              echo "CONFIG_DEFAULT_TCP_CONG=cubic" >> ./common/arch/arm64/configs/gki_defconfig
+              :  # 默认值本来就是 cubic，无需写 defconfig
             fi
           fi
 
@@ -649,6 +645,12 @@ jobs:
           echo "--- defconfig ---"
           grep -n '^CONFIG_NOMOUNT=' "$f"
 
+      - name: 清理补丁 rejects（本地验证过的等价修复）
+        run: |
+          cd kernel_workspace
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/lib/fix-rejects.sh" -o /tmp/fix-rejects.sh
+          bash /tmp/fix-rejects.sh "$PWD" /tmp/resolved-rejects.txt || true
+          cat /tmp/resolved-rejects.txt 2>/dev/null || true
       - name: 构建内核
         run: |
           WORKDIR="$(pwd)"
@@ -721,7 +723,7 @@ jobs:
           sudo rm -rf /opt/ghc &
           sudo rm -rf /opt/hostedtoolcache/CodeQL &
           make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" LD="ld.lld" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error gki_defconfig &&
-          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error Image
+          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error KCFLAGS+=-Wno-unused-command-line-argument Image
           
           # 编译后时间劫持二次校验
           echo "--- 编译后环境时间: $(LD_PRELOAD=$PRELOAD_LIBS date) ---"
