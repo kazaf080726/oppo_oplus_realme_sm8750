@@ -754,6 +754,16 @@ jobs:
           curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/lib/fix-rejects.sh" -o /tmp/fix-rejects.sh
           bash /tmp/fix-rejects.sh "$PWD" /tmp/resolved-rejects.txt || true
           cat /tmp/resolved-rejects.txt 2>/dev/null || true
+      - name: 启用 CPU/进程数限制（CFS_BANDWIDTH/CGROUP_PIDS，KABI 安全）
+        run: |
+          cd kernel_workspace
+          echo "正在启用 Droidspaces CPU/进程数限制（KABI 安全补丁：保持结构体布局与导出符号 CRC 不变）..."
+          wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/droidspaces_patch/fix_cgroup_limits_kabi_6.6.89.patch
+          cd common
+          patch -p1 -F 3 --no-backup-if-mismatch < fix_cgroup_limits_kabi_6.6.89.patch
+          echo "CONFIG_CFS_BANDWIDTH=y" >> ./arch/arm64/configs/gki_defconfig
+          echo "CONFIG_CGROUP_PIDS=y" >> ./arch/arm64/configs/gki_defconfig
+          grep -nE "^CONFIG_(CFS_BANDWIDTH|CGROUP_PIDS)=" ./arch/arm64/configs/gki_defconfig
       - name: 构建内核
         run: |
           WORKDIR="$(pwd)"
