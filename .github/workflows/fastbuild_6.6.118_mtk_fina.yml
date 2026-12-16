@@ -6,8 +6,10 @@ env:
   KERNEL_VERSION: '6.6'
   SUB_VERSION: '118_mtk_fina'
   KERNEL_NAME: 'android15-8-g29d86c5fc9dd-abogki428889875-4k'
-  FINASU_REF: 'e8e7fd493ffdc6d4e6823031458e7d1aaca41acb'
-  FINASU_VERSION: '33430'
+  FINASU_REF: '2021267c6a532ebe46354cfeb6211baf15919d13'
+  FINASU_TAG: 'v2.0.6'
+  FINASU_APK: 'FinaSU_v2.0.6_33434-release.apk'
+  FINASU_VERSION: '33434'
   FINASU_UAPI: '7'
   FINASU_MANAGER_PACKAGE: 'me.yuki.fina'
   FINASU_MANAGER_SIZE: '0x02cc'
@@ -256,10 +258,40 @@ jobs:
             ccache -sv
           fi
 
-      - name: 配置 FinaSU 内置 KSU（Built-In，v2.0.5 / e8e7fd49）
+      - name: 现场拉取并校验 FinaSU 2.0.6 管理器 APK（签名参数）
+        run: |
+          set -euo pipefail
+          APK="/tmp/${FINASU_APK}"
+          wget -q --tries=5 --waitretry=3 -O "$APK" "https://github.com/LyraVoid/FinaSU/releases/download/${FINASU_TAG}/${FINASU_APK}"
+          echo "现场 APK: ${FINASU_APK} size=$(stat -c%s "$APK") sha256=$(sha256sum "$APK" | awk '{print $1}')"
+          unzip -p "$APK" AndroidManifest.xml | strings -el > /tmp/fina-apk-manifest-strings.txt
+          grep -qx "$FINASU_TAG" /tmp/fina-apk-manifest-strings.txt || { echo "::error::APK AndroidManifest versionName 不是 $FINASU_TAG"; exit 1; }
+          grep -qx "$FINASU_MANAGER_PACKAGE" /tmp/fina-apk-manifest-strings.txt || { echo "::error::APK 包名不是 $FINASU_MANAGER_PACKAGE"; exit 1; }
+          python3 - "$APK" "$FINASU_MANAGER_SIZE" "$FINASU_MANAGER_HASH" <<'PY'
+          import hashlib, sys
+          apk, expected_size, expected_hash = sys.argv[1], int(sys.argv[2], 16), sys.argv[3]
+          data = open(apk, 'rb').read()
+          hit = None
+          i = 0
+          while True:
+              j = data.find(b'\x30\x82', i)
+              if j < 0:
+                  break
+              n = (data[j + 2] << 8) | data[j + 3]
+              for total in (n, 4 + n):
+                  if total == expected_size and j + total <= len(data):
+                      der = data[j:j + total]
+                      if hashlib.sha256(der).hexdigest() == expected_hash:
+                          hit = (j, total, expected_hash)
+              i = j + 2
+          if not hit:
+              raise SystemExit(f'APK signer cert 不符合 env: size=0x{expected_size:x} hash={expected_hash}')
+          print(f"现场 APK 证书核验 OK: size=0x{hit[1]:04x} sha256={hit[2]} offset={hit[0]}")
+          PY
+      - name: 配置 FinaSU 内置 KSU（Built-In，v2.0.6 / 2021267c）
         run: |
           cd kernel_workspace
-          echo "正在配置 FinaSU（内置 Built-In，pin e8e7fd49 = v2.0.5）..."
+          echo "正在配置 FinaSU（内置 Built-In，pin 2021267c = v2.0.6）..."
           FINASU_REF="${{ env.FINASU_REF }}"
           if [ -d /root/kb/dl/fina/.git ] && [ ! -d FinaSU ]; then
             cp -a /root/kb/dl/fina FinaSU
@@ -269,6 +301,14 @@ jobs:
           fi
           cd FinaSU
           git checkout -q "$FINASU_REF"
+          test "$(git rev-parse HEAD)" = "$FINASU_REF" || { echo "::error::FinaSU checkout commit 不等于 FINASU_REF"; exit 1; }
+          test "$(git describe --tags --exact-match 2>/dev/null)" = "$FINASU_TAG" || { echo "::error::FinaSU checkout tag 不等于 $FINASU_TAG"; exit 1; }
+          LIVE_COUNT=$(git rev-list --count HEAD)
+          LIVE_VERSION=$((30000 + LIVE_COUNT))
+          test "$LIVE_VERSION" = "$FINASU_VERSION" || { echo "::error::FinaSU 实际 versionCode=$LIVE_VERSION 不等于 FINASU_VERSION=$FINASU_VERSION"; exit 1; }
+          LIVE_UAPI=$(sed -n 's/.*KERNEL_SU_UAPI_VERSION *= *\([0-9][0-9]*\).*/\1/p' uapi/supercall.h | head -n1)
+          test "$LIVE_UAPI" = "$FINASU_UAPI" || { echo "::error::FinaSU 实际 UAPI=$LIVE_UAPI 不等于 FINASU_UAPI=$FINASU_UAPI"; exit 1; }
+          echo "现场源码核验 OK: tag=$(git describe --tags --exact-match) commit=$(git rev-parse --short=8 HEAD) commits=$LIVE_COUNT version=$LIVE_VERSION uapi=$LIVE_UAPI"
           echo "FinaSU HEAD: $(git rev-parse --short=8 HEAD)  commits=$(git rev-list --count HEAD)  tag=$(git describe --tags --abbrev=0 2>/dev/null || echo none)"
           cd ..
           bash FinaSU/kernel/setup.sh --dir "$PWD/FinaSU"
@@ -687,7 +727,7 @@ jobs:
           sudo rm -rf /opt/ghc &
           sudo rm -rf /opt/hostedtoolcache/CodeQL &
           make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" LD="ld.lld" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error gki_defconfig &&
-          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error KCFLAGS+=-Wno-unused-command-line-argument KSU_REQUIRE_PREINIT=1 KSU_EXPECTED_SIZE=0x02cc KSU_EXPECTED_HASH=2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458 KSU_MANAGER_PACKAGE=me.yuki.fina Image
+          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error KCFLAGS+=-Wno-unused-command-line-argument KSU_REQUIRE_PREINIT=1 KSU_EXPECTED_SIZE=${{ env.FINASU_MANAGER_SIZE }} KSU_EXPECTED_HASH=${{ env.FINASU_MANAGER_HASH }} KSU_MANAGER_PACKAGE=${{ env.FINASU_MANAGER_PACKAGE }} Image
           
           # 编译后时间劫持二次校验
           echo "--- 编译后环境时间: $(LD_PRELOAD=$PRELOAD_LIBS date) ---"
@@ -741,8 +781,8 @@ jobs:
           [ -f "$img" ] || { echo "::error::Image 不存在"; exit 1; }
           strings -a "$img" > /tmp/fina-img-strings.txt
           grep -q "me.yuki.fina" /tmp/fina-img-strings.txt || { echo "::error::Image 缺少管理器包名 me.yuki.fina"; exit 1; }
-          grep -q "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458" /tmp/fina-img-strings.txt || { echo "::error::Image 缺少管理器证书 hash"; exit 1; }
-          grep -q "v2.0.5-e8e7fd49" /tmp/fina-img-strings.txt || { echo "::error::Image 缺少 FinaSU 版本串 v2.0.5-e8e7fd49"; exit 1; }
+          grep -q "${{ env.FINASU_MANAGER_HASH }}" /tmp/fina-img-strings.txt || { echo "::error::Image 缺少管理器证书 hash"; exit 1; }
+          grep -q "v2.0.6-2021267c" /tmp/fina-img-strings.txt || { echo "::error::Image 缺少 FinaSU 版本串 v2.0.6-2021267c"; exit 1; }
           echo "  OK 管理器包名 / 证书 hash / 版本串 均在 Image 中"
           grep -qx 'CONFIG_NOMOUNT=y' common/out/.config || { echo "::error::NoMount 未内建（CONFIG_NOMOUNT!=y）"; exit 1; }
           grep -q 'nomount_init' common/out/System.map || { echo "::error::System.map 缺少 nomount_init"; exit 1; }
@@ -785,7 +825,7 @@ jobs:
           echo "Kernel Ver: $FULL_VERSION" >> ./ak3.log
           echo "KSU Branch: ${KSU_TYPENAME}" >> ./ak3.log
           echo "KSU Ver: ${KSUVER}" >> ./ak3.log
-          echo "KSU Mode: Built-In (CONFIG_KSU=y, FinaSU v2.0.5 / e8e7fd49)" >> ./ak3.log
+          echo "KSU Mode: Built-In (CONFIG_KSU=y, FinaSU v2.0.6 / 2021267c)" >> ./ak3.log
           echo "FinaSU Manager: ${{ env.FINASU_MANAGER_PACKAGE }}" >> ./ak3.log
           echo "FinaSU Manager Cert: size=${{ env.FINASU_MANAGER_SIZE }} hash=${{ env.FINASU_MANAGER_HASH }}" >> ./ak3.log
           echo "susfs: ${{ github.event.inputs.susfs_enable }} (Tracepoint + upstream v2.4.0 kernel patch, driver built-in)" >> ./ak3.log
@@ -887,7 +927,7 @@ jobs:
           - Re-Kernel支持：${{ github.event.inputs.rekernel_enable }}
           - 内核级基带保护支持：${{ github.event.inputs.baseband_guard }}
           - BakaSU管理器下载：[BakaSU_CI](https://github.com/cctv18/BakaSU_CI/releases)
-          - FinaSU管理器下载：[FinaSU Releases](https://github.com/LyraVoid/FinaSU/releases)（本模板内置 FinaSU v2.0.5 证书 size=0x02cc，请使用 FinaSU_v2.0.5_33430-release.apk）
+          - FinaSU管理器下载：[FinaSU Releases](https://github.com/LyraVoid/FinaSU/releases)（本模板内置 FinaSU v2.0.6 证书 size=0x02cc，请使用 FinaSU_v2.0.6_33434-release.apk）
                     - KSU原版管理器下载：[KernelSU](https://github.com/tiann/KernelSU/releases)
           
           ### ⏫️ 更新内容：
