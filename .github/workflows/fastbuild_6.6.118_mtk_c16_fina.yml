@@ -624,6 +624,35 @@ jobs:
           curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/lib/fix-rejects.sh" -o /tmp/fix-rejects.sh
           bash /tmp/fix-rejects.sh "$PWD" /tmp/resolved-rejects.txt || true
           cat /tmp/resolved-rejects.txt 2>/dev/null || true
+      - name: 集成 NoMount（FinaSU 内置 v2.3.1，内建 fs/nomount）
+        run: |
+          cd kernel_workspace
+          echo "正在集成 FinaSU 自带的 NoMount（vendored v2.3.1，CONFIG_NOMOUNT=y 内建）..."
+          src=FinaSU/userspace/nomount/kernel/src
+          [ -f "$src/nomount.c" ] || { echo "::error::FinaSU NoMount 源码缺失"; exit 1; }
+          mkdir -p common/fs/nomount
+          cp -a "$src/Kconfig" "$src/Makefile" "$src/nomount.c" "$src/nomount.h" common/fs/nomount/
+          python3 - <<'PY'
+          kc='common/fs/Kconfig'
+          s=open(kc).read()
+          if 'fs/nomount/Kconfig' not in s:
+              idx=s.rfind('endmenu')
+              s=s[:idx]+'source "fs/nomount/Kconfig"\n'+s[idx:]
+              open(kc,'w').write(s)
+          mk='common/fs/Makefile'
+          s=open(mk).read()
+          if 'nomount/' not in s:
+              s=s.rstrip('\n')+'\nobj-$(CONFIG_NOMOUNT) += nomount/\n'
+              open(mk,'w').write(s)
+          print('nomount hooks:', 'fs/nomount/Kconfig' in open(kc).read(), 'nomount/' in open(mk).read())
+          PY
+          f=./common/arch/arm64/configs/gki_defconfig
+          for k in CONFIG_NOMOUNT CONFIG_KEYS; do sed -i "/^$k=/d; /^# $k is not set/d" "$f"; done
+          cat >> "$f" <<'EOF'
+          CONFIG_NOMOUNT=y
+          CONFIG_KEYS=y
+          EOF
+          grep -nE '^CONFIG_(NOMOUNT|KEYS)=' "$f"
       - name: 构建内核
         run: |
           WORKDIR="$(pwd)"
@@ -744,6 +773,10 @@ jobs:
           grep -q "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458" /tmp/fina-img-strings.txt || { echo "::error::Image 缺少管理器证书 hash"; exit 1; }
           grep -q "v2.0.5-e8e7fd49" /tmp/fina-img-strings.txt || { echo "::error::Image 缺少 FinaSU 版本串 v2.0.5-e8e7fd49"; exit 1; }
           echo "  OK 管理器包名 / 证书 hash / 版本串 均在 Image 中"
+          grep -qx 'CONFIG_NOMOUNT=y' common/out/.config || { echo "::error::NoMount 未内建（CONFIG_NOMOUNT!=y）"; exit 1; }
+          grep -q 'nomount_init' common/out/System.map || { echo "::error::System.map 缺少 nomount_init"; exit 1; }
+          [ -f common/fs/nomount/nomount.c ] || { echo "::error::fs/nomount/nomount.c 缺失"; exit 1; }
+          echo "  OK NoMount 内核内建（CONFIG_NOMOUNT=y / nomount_init / fs/nomount）"
           echo "FinaSU Image 标记校验通过"
       - name: 克隆 AnyKernel3 并打包（FinaSU）
         run: |
