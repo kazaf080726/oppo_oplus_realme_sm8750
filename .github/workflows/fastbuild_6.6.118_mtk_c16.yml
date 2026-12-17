@@ -954,7 +954,7 @@ jobs:
           unzip -l nomount.zip | grep -q 'module.prop'
           echo "NoMount metamodule 已就绪: $(ls -l nomount.zip)"
           # 强制开机启用隐藏功能：作者提供的 force_feature 内核启动参数
-          sed -i '/^split_boot$/a patch_cmdline "force_feature" "force_feature=selinux_hide:1,avc_spoof:1"' anykernel.sh
+          sed -i '/^split_boot$/a patch_cmdline "force_feature" "force_feature=selinux_hide:1,avc_spoof:0"' anykernel.sh
           # 随包自动安装 NoMount metamodule（沿用 zram/kpn 的安装方式）
           cat >> anykernel.sh <<'AK3NOMOUND'
           if [ -f "$AKHOME/nomount.zip" ]; then

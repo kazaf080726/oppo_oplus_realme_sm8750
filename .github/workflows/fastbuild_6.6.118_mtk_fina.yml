@@ -356,18 +356,18 @@ jobs:
           echo "CONFIG_SECCOMP_FILTER=y" >> "$f"
           grep -nE '^CONFIG_SECCOMP(_FILTER)?=' "$f"
 
-      - name: 应用 SUSFS 内核补丁（FinaSU 契约，上游 v2.4.0 / ec03d0c）
+      - name: 应用 SUSFS 内核补丁（FinaSU 契约，上游 v2.4.0 / 0834560）
         if: inputs.susfs_enable
         run: |
           cd kernel_workspace
-          echo "正在应用上游 SUSFS v2.4.0 内核侧补丁（FinaSU 契约，commit ec03d0c）..."
+          echo "正在应用上游 SUSFS v2.4.0 内核侧补丁（FinaSU 契约，commit 0834560）..."
           if [ -d /root/kb/dl/susfs4ksu/.git ] && [ ! -d susfs4ksu ]; then
             cp -a /root/kb/dl/susfs4ksu susfs4ksu
           fi
           if [ ! -d susfs4ksu ]; then
             git clone https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu
           fi
-          ( cd susfs4ksu && git checkout -q ec03d0c73b821afa1d5037d6d493216f59744fcb )
+          ( cd susfs4ksu && git checkout -q 08345608b542614237f86a4fa351c5b29af25071 )
           echo "SUSFS upstream: $(git -C susfs4ksu rev-parse --short=10 HEAD)"
           cp ./susfs4ksu/kernel_patches/50_add_susfs_in_gki-android15-6.6.patch ./common/
           cp ./susfs4ksu/kernel_patches/fs/* ./common/fs/
