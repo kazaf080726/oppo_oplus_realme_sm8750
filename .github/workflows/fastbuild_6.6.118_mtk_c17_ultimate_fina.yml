@@ -1019,6 +1019,34 @@ jobs:
           [ -f common/fs/nomount/nomount.c ] || { echo "::error::fs/nomount/nomount.c 缺失"; exit 1; }
           echo "  OK NoMount 内核内建（CONFIG_NOMOUNT=y / nomount_init / fs/nomount）"
           echo "FinaSU Image 标记校验通过"
+      - name: 预嵌 KPatch-Next build-141 kpimg 到 Image（KPN 内置）
+        if: inputs.kpm_enable
+        run: |
+          set -euo pipefail
+          cd kernel_workspace/common
+          mkdir -p /tmp/kpn-ci
+          cp out/arch/arm64/boot/Image out/arch/arm64/boot/Image.pre-kpn
+          # 固定提交的 x86_64 kptools（version d05），与 kpn.zip build-141 的 kpimg 配套。
+          curl -fsSL "https://raw.githubusercontent.com/Numbersf/Action-Build/7edadc1d4fcd930f11f4555947588644159ff69c/patches/kpn/kptools-linux" -o /tmp/kpn-ci/kptools-linux
+          echo "cf1bbce43119ebf19eb1921ea5e0ed45fb5b143b19ab4b001eecc94b28b0fef7  /tmp/kpn-ci/kptools-linux" | sha256sum -c -
+          chmod +x /tmp/kpn-ci/kptools-linux
+          curl -fsSL "https://github.com/cctv18/KPatch-Next/releases/download/build-141/kpn.zip" -o /tmp/kpn-ci/kpn.zip
+          echo "5ab7baab6035880ada81601a3ee87d3d9feb9ea11bd348096bfe6294f0ee5eac  /tmp/kpn-ci/kpn.zip" | sha256sum -c -
+          unzip -p /tmp/kpn-ci/kpn.zip bin/kpimg > /tmp/kpn-ci/kpimg
+          echo "943ce69cb00ed7aaff988da9a3fdda89004ba813b2c30aa4a843c642542d4cde  /tmp/kpn-ci/kpimg" | sha256sum -c -
+          /tmp/kpn-ci/kptools-linux -v -k /tmp/kpn-ci/kpimg | tee /tmp/kpn-ci/version.txt
+          grep -qx 'd05' /tmp/kpn-ci/version.txt || { echo "::error::kptools/kpimg 版本不是 d05"; exit 1; }
+          /tmp/kpn-ci/kptools-linux -p -i out/arch/arm64/boot/Image.pre-kpn -k /tmp/kpn-ci/kpimg -o /tmp/kpn-ci/Image.kpn 2>&1 | tee /tmp/kpn-ci/patch.log
+          grep -q 'patch done' /tmp/kpn-ci/patch.log || { echo "::error::KPN patch 失败"; exit 1; }
+          /tmp/kpn-ci/kptools-linux -i /tmp/kpn-ci/Image.kpn -l | tee /tmp/kpn-ci/list.txt
+          grep -qx 'patched=true' /tmp/kpn-ci/list.txt || { echo "::error::预嵌后 Image 不是 patched=true"; exit 1; }
+          grep -qx 'version=0xd05' /tmp/kpn-ci/list.txt || { echo "::error::预嵌 Image 的 kpimg 版本不是 0xd05"; exit 1; }
+          cp /tmp/kpn-ci/Image.kpn out/arch/arm64/boot/Image
+          strings -a out/arch/arm64/boot/Image > /tmp/kpn-ci/img-strings.txt
+          grep -q 'me.yuki.fina' /tmp/kpn-ci/img-strings.txt || { echo "::error::预嵌后 Image 丢失 FinaSU 标记"; exit 1; }
+          grep -q 'susfs is initialized' /tmp/kpn-ci/img-strings.txt || { echo "::error::预嵌后 Image 丢失 SUSFS 标记"; exit 1; }
+          sha256sum out/arch/arm64/boot/Image.pre-kpn out/arch/arm64/boot/Image | tee /tmp/kpn-ci/sha256.txt
+          echo "  OK KPN 已预嵌进 Image（kptools d05 + kpimg build-141 0xd05）；AK3 仍安装 kpn.zip 模块"
       - name: 克隆 AnyKernel3 并打包（FinaSU）
         id: create_zip
         run: |
@@ -1067,6 +1095,9 @@ jobs:
           echo "LZ4: ${{ github.event.inputs.lz4_enable }}" >> ./ak3.log
           echo "LZ4KD: ${{ github.event.inputs.lz4kd_enable }} (built-in zram + LZ4K/LZ4KD, default compressor lz4kd)" >> ./ak3.log
           echo "KPN plugin: build-141 sha256=5ab7baab6035880ada81601a3ee87d3d9feb9ea11bd348096bfe6294f0ee5eac" >> ./ak3.log
+          if [[ "${{ github.event.inputs.kpm_enable }}" == "true" ]]; then
+            echo "KPN pre-embedded: Image patched by kptools d05 + kpimg build-141 (0xd05); kpn.zip module still installed by AK3" >> ./ak3.log
+          fi
           echo "IPset: ${{ github.event.inputs.better_net }}" >> ./ak3.log
           echo "BBR&Brutal: ${{ github.event.inputs.bbr_enable }}" >> ./ak3.log
           echo "Droidspaces: ${{ github.event.inputs.droidspaces_enable }}" >> ./ak3.log
@@ -1186,10 +1217,11 @@ jobs:
           ### 📱 欧加真 ${{ env.KSU_TYPENAME }} MT6991 通用内核 | 构建信息
           - 内核版本号: ${{ env.FULL_VERSION }}
           - 编译时间: ${{ env.TIME_FORM }}
-          - 机型：欧加真天玑9400+通用 FinaSU 内置 C17 全功能版（C16 OKI 源码 + C17 兼容补丁 + LZ4/zstd + LZ4KD/zram 内置 + KPatchNext KPM）
+          - 机型：欧加真天玑9400+通用 FinaSU 内置 C17 终极全功能版（C16 OKI 源码 + C17 兼容补丁 + 保留原厂 OPPO hybridswap + LZ4KD crypto + KPatchNext 预嵌）
           - KSU分支：${{ env.KSU_TYPENAME }}
           - susfs支持：${{ github.event.inputs.susfs_enable }}
           - KPM支持 ：${{ github.event.inputs.kpm_enable }}
+          - KPN预嵌：${{ github.event.inputs.kpm_enable }}（为 true 时 Image 已用 kptools d05 嵌入 build-141 kpimg 0xd05；AK3 仍安装 kpn.zip 模块，刷包重启后 KPN 直接 active）
           - LZ4支持：${{ github.event.inputs.lz4_enable }}
           - LZ4KD支持：${{ github.event.inputs.lz4kd_enable }}
           - 网络功能增强：${{ github.event.inputs.better_net }}
@@ -1205,14 +1237,15 @@ jobs:
           ### ⏫️ 更新内容：
           - C17 兼容移植：补齐 android_vh_page_cache_ra_order_bypass、android_vh_mm_get_zone_mark、cgroup_add_dfl_cftypes
           - 按 C17 全量包 17.0.1.200 的 796 个 vendor 模块做全量符号/CRC 校验
-          - 全功能：LZ4 1.10.0 + zstd 1.5.7 补丁；zram built-in + LZ4K/LZ4KD（默认 lz4kd）；KPatchNext KPM build-141（kpn.zip）
+          - 全功能：LZ4 1.10.0 + zstd 1.5.7；保留原厂 OPPO hybridswap（ZRAM=m）+ LZ4K/LZ4KD crypto；KPN build-141 预嵌 Image + kpn.zip；BBR 默认 + ADIOS 默认（service.d 脚本）
           - 保留 SUSFS/NoMount/Droidspaces=extend/CFS+PIDS/ADIOS/Re-Kernel/网络增强/BBR/BBG
+          - 注意：HMBIRD 代码已编入但默认未启用（scx_enable=0）；kexec/NF_TABLES/CGROUP_DEVICE/BT VHCI 本包未启用；LZ4KD 已被 OPPO zram 接受但开机默认仍为 OPPO 的 lz4
           
           ### 📋 安装方法 | Installation Guide
           1. 若你的手机已经安装了第三方Recovery（如TWRP)，可下载对应机型的AnyKernel刷机包后进入Recovery模式，通过Recovery刷入刷机包后重启设备；
           2. 若你的手机之前已有 root 权限，可在手机上安装[HorizonKernelFlasher](https://github.com/libxzr/HorizonKernelFlasher/releases)，在HorizonKernelFlasher中刷入AnyKernel刷机包并重启；
           3. 若你之前已刷入SukiSU Nova内核，且SukiSU Nova管理器已更新至最新版本，可在SukiSU Nova管理器中直接刷入AnyKernel刷机包并重启；
-          4. 本全功能包 LZ4KD 已内建（zram built-in），不需要也不会附带旧 zram.zip 模块；如你以前安装过旧 zram.zip / LZ4KD ZRAM 模块，请先卸载或停用，避免与内建 zram 冲突；
+          4. 本包保留原厂 OPPO hybridswap（ZRAM=m），不附带旧 zram.zip 模块；如你以前安装过旧 zram.zip / LZ4KD ZRAM 模块，请先卸载或停用，避免与 OPPO zram 冲突；
           5. 由于KernelSU上游更新了元模块功能，最新版KSU管理器（包括除KernelSU Next以外的各分支）需要配合元模块(metamodule)才能正常挂载模块。目前的元模块包括[meta overlayfs](https://github.com/KernelSU-Modules-Repo/meta-overlayfs), [mountify](https://github.com/backslashxx/mountify), [meta magicmount](https://github.com/7a72/meta-magic_mount/), [meta magicmount rs](https://github.com/Tools-cx-app/meta-magic_mount/), [hybrid mount](https://github.com/YuzakiKokuban/meta-hybrid_mount)等。若你是第一次使用KSU或刚从旧版KSU管理器升级至新版，请先安装一个元模块，这样其他涉及系统挂载的模块才能正常运行；
           6. KernelPatch Next（即KPN）是一个独立于KSU的KPM实现，可以运行在任意KSU/面具环境中（不适用于Apatch），且不能与(Re)SukiSU内置的kpm功能共同使用，使用前请保证你的内核没有内置的kpm实现/修补。
           
