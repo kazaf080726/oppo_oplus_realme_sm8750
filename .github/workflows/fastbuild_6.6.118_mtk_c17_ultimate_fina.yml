@@ -14,7 +14,7 @@ env:
   FINASU_MANAGER_PACKAGE: 'me.yuki.fina'
   FINASU_MANAGER_SIZE: '0x02cc'
   FINASU_MANAGER_HASH: '2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458'
-  CCACHE_KEY: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate8
+  CCACHE_KEY: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate9
 
 on:
   workflow_dispatch:
@@ -228,10 +228,10 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate7-Droidspaces-${{ runner.os }}-${{ github.ref_name }}
+          key: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate8-Droidspaces-${{ runner.os }}-${{ github.ref_name }}
           restore-keys: |
-            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate7-Droidspaces-${{ runner.os }}-
-            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate7-Droidspaces-
+            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate8-Droidspaces-${{ runner.os }}-
+            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate8-Droidspaces-
 
       - name: 拉取公共预置 ccache 缓存
         env:
@@ -827,16 +827,19 @@ jobs:
           grep -q 'nft_net->gencursor = 0;' net/netfilter/nf_tables_api.c
           if grep -q 'struct netns_nftables' include/net/net_namespace.h; then echo "::error::struct net 仍包含 nftables 成员"; exit 1; fi
           grep -nE '^CONFIG_(NF_TABLES|NF_TABLES_INET|NF_TABLES_ARP|NF_TABLES_NETDEV|NFT_)' arch/arm64/configs/gki_defconfig | head -30
-      - name: 启用 CGROUP_DEVICE（方案B：复用 cpuacct 槽，保持 CGROUP_SUBSYS_COUNT=7）
+      - name: 启用 CGROUP_DEVICE（方案A：额外 KABI 运行时槽，保留 cpuacct）
         run: |
           set -euo pipefail
           cd kernel_workspace/common
-          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/other_patch/cgroup_device_kabi/0002-cgroup-device-reuse-cpuacct-slot.patch" -o /tmp/cgroup_device_kabi.patch
-          echo "a0709f3f0d6a011c1fc2b5c31cb0cb8c1651518f6d10563468dd9c755e707472  /tmp/cgroup_device_kabi.patch" | sha256sum -c -
-          patch -p1 -F 3 --batch < /tmp/cgroup_device_kabi.patch
+          # 先应用现有 Droidspaces PIDS KABI 补丁（前面的步骤），再应用 0003 把它泛化为额外槽机制。
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/other_patch/cgroup_device_kabi_a/0003-cgroup-device-kabi-extra-slot.patch" -o /tmp/cgroup_device_kabi_a.patch
+          echo "dab6981edf456fd525a175ba18c85247bfde39471e252cdb3e453ae82369b1e8  /tmp/cgroup_device_kabi_a.patch" | sha256sum -c -
+          patch -p1 -F 3 --batch < /tmp/cgroup_device_kabi_a.patch
           f=arch/arm64/configs/gki_defconfig
-          sed -i '/^CONFIG_CGROUP_DEVICE=/d; /^# CONFIG_CGROUP_DEVICE is not set/d; /^CONFIG_CGROUP_CPUACCT=/d; /^# CONFIG_CGROUP_CPUACCT is not set/d' "$f"
-          printf 'CONFIG_CGROUP_DEVICE=y\n# CONFIG_CGROUP_CPUACCT is not set\n' >> "$f"
+          sed -i '/^CONFIG_CGROUP_DEVICE=/d; /^# CONFIG_CGROUP_DEVICE is not set/d; /^CONFIG_CGROUP_CPUACCT=/d; /^# CONFIG_CGROUP_CPUACCT is not set/d; /^CONFIG_CGROUP_PIDS=/d; /^# CONFIG_CGROUP_PIDS is not set/d' "$f"
+          printf 'CONFIG_CGROUP_PIDS=y\nCONFIG_CGROUP_DEVICE=y\nCONFIG_CGROUP_CPUACCT=y\n' >> "$f"
+          grep -q 'CGROUP_SUBSYS_EXTRA_COUNT' include/linux/cgroup-defs.h
+          grep -q 'css_set_kabi_subsys' include/linux/cgroup.h
           grep -nE 'CONFIG_CGROUP_(DEVICE|CPUACCT)' "$f"
       - name: 构建内核
         run: |
@@ -1039,7 +1042,9 @@ jobs:
             grep -q '^#ifndef __GENKSYMS__$' drivers/base/cpu.c
           fi
           grep -qx 'CONFIG_CGROUP_DEVICE=y' "$cfg" || { echo "::error::缺少 CONFIG_CGROUP_DEVICE=y"; exit 1; }
-          if grep -qx 'CONFIG_CGROUP_CPUACCT=y' "$cfg"; then echo "::error::CPUACCT 必须关闭（devices 复用其槽位）"; exit 1; fi
+          grep -qx 'CONFIG_CGROUP_CPUACCT=y' "$cfg" || { echo "::error::方案A 必须保留 CONFIG_CGROUP_CPUACCT=y"; exit 1; }
+          grep -q 'CGROUP_SUBSYS_EXTRA_COUNT' include/linux/cgroup-defs.h
+          grep -q 'css_set_kabi_subsys' include/linux/cgroup.h
           grep -q 'SUBSYS(devices)' include/linux/cgroup_subsys.h
           grep -q '^void __nocfi machine_kexec(struct kimage \*kimage)$' arch/arm64/kernel/machine_kexec.c
           grep -qx 'CONFIG_BT=m' "$cfg" || { echo "::error::CONFIG_BT 不是原厂 m"; exit 1; }
@@ -1360,7 +1365,7 @@ jobs:
           - 按 C17 全量包 17.0.1.200 的 796 个 vendor 模块做全量符号/CRC 校验
           - 全功能：LZ4 1.10.0 + zstd 1.5.7；保留原厂 OPPO hybridswap（ZRAM=m）+ LZ4K/LZ4KD crypto；KPN build-141 预嵌 Image + kpn.zip；BBR 默认 + ADIOS 默认（service.d 脚本）
           - 保留 SUSFS/NoMount/Droidspaces=extend/CFS+PIDS/ADIOS/Re-Kernel/网络增强/BBR/BBG
-          - 注意：HMBIRD 为 legacy 内核调度类（已编入；通过 HMBIRD 服务脚本 save_gov→scx→heartbeat 启用；C17 6.6 无 hmbird_II/BPF 完整风驰，游戏场景官方 HAL 会 fallback default scheduler）；kexec 已启用（kCFI __nocfi + genksyms KABI guard）；NF_TABLES 与 CGROUP_DEVICE（方案B，关闭 cpuacct）已启用；BT VHCI 通过 hci_vhci.ko + bt-vhci.zip 启用并保留原厂蓝牙核心；LZ4KD 开机默认通过 post-fs-data.d 早期覆盖脚本设为 lz4kd（ADIOS/HMBIRD 服务脚本与 LZ4KD 覆盖脚本为手机 /data/adb 附件，不在本 zip）
+          - 注意：HMBIRD 为 legacy 内核调度类（已编入；通过 HMBIRD 服务脚本 save_gov→scx→heartbeat 启用；C17 6.6 无 hmbird_II/BPF 完整风驰，游戏场景官方 HAL 会 fallback default scheduler）；kexec 已启用（kCFI __nocfi + genksyms KABI guard）；NF_TABLES 与 CGROUP_DEVICE（方案A，保留 cpuacct）已启用；BT VHCI 通过 hci_vhci.ko + bt-vhci.zip 启用并保留原厂蓝牙核心；LZ4KD 开机默认通过 post-fs-data.d 早期覆盖脚本设为 lz4kd（ADIOS/HMBIRD 服务脚本与 LZ4KD 覆盖脚本为手机 /data/adb 附件，不在本 zip）
           
           ### 📋 安装方法 | Installation Guide
           1. 若你的手机已经安装了第三方Recovery（如TWRP)，可下载对应机型的AnyKernel刷机包后进入Recovery模式，通过Recovery刷入刷机包后重启设备；

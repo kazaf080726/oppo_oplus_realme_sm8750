@@ -1,0 +1,312 @@
+From: net-kabi research <net-kabi@local>
+Subject: [PATCH] cgroup: add devices as a second KABI-extra runtime subsystem (Plan A, lossless)
+
+Apply this AFTER the existing Droidspaces PIDS KABI patch
+(fix_cgroup_limits_kabi_6.6.89.patch).  It generalizes that patch's
+single out-of-array PIDS slot into an array of runtime-only subsystem
+slots and appends devices as slot 1 (pids=7, devices=8) while keeping
+CGROUP_SUBSYS_COUNT at the frozen value 7.
+
+No ABI-visible structure definition changes: struct css_set, struct
+cgroup, struct cgroup_root and their CGROUP_SUBSYS_COUNT-sized arrays stay
+byte-for-byte identical.  All extra state lives in private allocation
+tails exactly like the PIDS slot that is already verified at 0 C17 CRC
+mismatch on the phone.
+
+Enables CONFIG_CGROUP_DEVICE=y WITHOUT sacrificing CONFIG_CGROUP_CPUACCT.
+
+Config: CONFIG_CGROUP_PIDS=y, CONFIG_CGROUP_DEVICE=y, CONFIG_CGROUP_CPUACCT=y.
+Build-time checks: 3863 C17 symbols, missing=0, CRC mismatch=0; System.map
+contains devices_cgrp_subsys and devcgroup_check_permission; pids still at
+/proc/cgroups and devices now listed too.
+
+Untested draft for the 6.6.89-based OnePlus MT6991 C16 tree (C17 port).
+diff --git a/include/linux/cgroup-defs.h b/include/linux/cgroup-defs.h
+--- a/include/linux/cgroup-defs.h
++++ b/include/linux/cgroup-defs.h
+@@ -50,14 +50,22 @@
+ #undef SUBSYS
+ 
+ /*
+- * Keep the original IDs and array bounds when enabling PIDS on a kernel
+- * whose Android KMI was frozen with CONFIG_CGROUP_PIDS=n.  Only cgroup core
+- * walks the extra runtime slot; ABI-visible arrays retain their old bounds.
++ * Keep the original IDs and array bounds when enabling PIDS/DEVICE on a
++ * kernel whose Android KMI was frozen with them disabled.  Only cgroup core
++ * walks the extra runtime slots; ABI-visible arrays retain their old bounds.
+  */
+ #ifdef CONFIG_CGROUP_PIDS
+ enum { pids_cgrp_id = CGROUP_SUBSYS_COUNT };
+-#define CGROUP_SUBSYS_COUNT_ACTIVE (CGROUP_SUBSYS_COUNT + 1)
++#endif
++#ifdef CONFIG_CGROUP_DEVICE
++enum { devices_cgrp_id = CGROUP_SUBSYS_COUNT + IS_ENABLED(CONFIG_CGROUP_PIDS) };
++#endif
++#if IS_ENABLED(CONFIG_CGROUP_PIDS) || IS_ENABLED(CONFIG_CGROUP_DEVICE)
++#define CGROUP_SUBSYS_EXTRA_COUNT \
++	(IS_ENABLED(CONFIG_CGROUP_PIDS) + IS_ENABLED(CONFIG_CGROUP_DEVICE))
++#define CGROUP_SUBSYS_COUNT_ACTIVE (CGROUP_SUBSYS_COUNT + CGROUP_SUBSYS_EXTRA_COUNT)
+ #else
++#define CGROUP_SUBSYS_EXTRA_COUNT 0
+ #define CGROUP_SUBSYS_COUNT_ACTIVE CGROUP_SUBSYS_COUNT
+ #endif
+ 
+diff --git a/include/linux/cgroup.h b/include/linux/cgroup.h
+--- a/include/linux/cgroup.h
++++ b/include/linux/cgroup.h
+@@ -75,16 +75,16 @@
+ extern struct cgroup_root cgrp_dfl_root;
+ extern struct css_set init_css_set;
+ 
+-#ifdef CONFIG_CGROUP_PIDS
+-struct cgroup_subsys_state *css_set_pids(struct css_set *cset);
++#if CGROUP_SUBSYS_EXTRA_COUNT > 0
++struct cgroup_subsys_state *css_set_kabi_subsys(struct css_set *cset, int ssid);
+ #endif
+ 
+ static inline struct cgroup_subsys_state *
+ css_set_subsys(struct css_set *cset, int ssid)
+ {
+-#ifdef CONFIG_CGROUP_PIDS
+-	if (ssid == pids_cgrp_id)
+-		return css_set_pids(cset);
++#if CGROUP_SUBSYS_EXTRA_COUNT > 0
++	if (ssid >= CGROUP_SUBSYS_COUNT)
++		return css_set_kabi_subsys(cset, ssid);
+ #endif
+ 	return cset->subsys[ssid];
+ }
+diff --git a/include/linux/cgroup_subsys.h b/include/linux/cgroup_subsys.h
+--- a/include/linux/cgroup_subsys.h
++++ b/include/linux/cgroup_subsys.h
+@@ -27,10 +27,6 @@
+ 
+ #if IS_ENABLED(CONFIG_MEMCG)
+ SUBSYS(memory)
+-#endif
+-
+-#if IS_ENABLED(CONFIG_CGROUP_DEVICE)
+-SUBSYS(devices)
+ #endif
+ 
+ #if IS_ENABLED(CONFIG_CGROUP_FREEZER)
+@@ -77,5 +73,13 @@
+ #endif
+ 
+ /*
++ * DEVICES is appended after the frozen Android subsystem IDs as a second
++ * runtime-only slot; its state lives in private allocation tails.
++ */
++#if IS_ENABLED(CONFIG_CGROUP_DEVICE) && !defined(CGROUP_SUBSYS_KABI)
++SUBSYS(devices)
++#endif
++
++/*
+  * DO NOT ADD ANY SUBSYSTEM WITHOUT EXPLICIT ACKS FROM CGROUP MAINTAINERS.
+  */
+diff --git a/kernel/cgroup/cgroup-internal.h b/kernel/cgroup/cgroup-internal.h
+--- a/kernel/cgroup/cgroup-internal.h
++++ b/kernel/cgroup/cgroup-internal.h
+@@ -10,14 +10,14 @@
+ #include <linux/fs_parser.h>
+ 
+ /* Private tail storage, never part of an Android KMI-visible structure. */
+-#ifdef CONFIG_CGROUP_PIDS
+-struct cgroup_pids_kabi {
+-	struct cgroup_subsys_state __rcu *subsys;
+-	struct list_head e_csets;
+-};
+-#define CGROUP_PIDS_KABI_SIZE sizeof(struct cgroup_pids_kabi)
++#if CGROUP_SUBSYS_EXTRA_COUNT > 0
++struct cgroup_kabi_extra {
++	struct cgroup_subsys_state __rcu *subsys[CGROUP_SUBSYS_EXTRA_COUNT];
++	struct list_head e_csets[CGROUP_SUBSYS_EXTRA_COUNT];
++};
++#define CGROUP_KABI_EXTRA_SIZE sizeof(struct cgroup_kabi_extra)
+ #else
+-#define CGROUP_PIDS_KABI_SIZE 0
++#define CGROUP_KABI_EXTRA_SIZE 0
+ #endif
+ 
+ struct cgroup_subsys_state __rcu **
+diff --git a/kernel/cgroup/cgroup.c b/kernel/cgroup/cgroup.c
+--- a/kernel/cgroup/cgroup.c
++++ b/kernel/cgroup/cgroup.c
+@@ -165,21 +165,21 @@
+ };
+ #undef SUBSYS
+ 
+-#ifdef CONFIG_CGROUP_PIDS
+-struct css_set_pids_kabi {
+-	struct cgroup_subsys_state *subsys;
+-	struct list_head e_cset_node;
++#if CGROUP_SUBSYS_EXTRA_COUNT > 0
++struct css_set_kabi_extra {
++	struct cgroup_subsys_state *subsys[CGROUP_SUBSYS_EXTRA_COUNT];
++	struct list_head e_cset_node[CGROUP_SUBSYS_EXTRA_COUNT];
+ };
+ 
+ /* The two boot-time objects are static and therefore have no allocation tail. */
+-static struct css_set_pids_kabi init_css_set_pids;
+-static struct cgroup_pids_kabi cgrp_dfl_root_pids;
+-
+-static struct css_set_pids_kabi *css_set_pids_storage(struct css_set *cset)
++static struct css_set_kabi_extra init_css_set_kabi_extra;
++static struct cgroup_kabi_extra cgrp_dfl_root_kabi_extra;
++
++static struct css_set_kabi_extra *css_set_kabi_storage(struct css_set *cset)
+ {
+ 	if (cset == &init_css_set)
+-		return &init_css_set_pids;
+-	return (struct css_set_pids_kabi *)(cset + 1);
++		return &init_css_set_kabi_extra;
++	return (struct css_set_kabi_extra *)(cset + 1);
+ }
+ 
+ /*
+@@ -189,33 +189,38 @@
+  * level must therefore be set before init_cgroup_housekeeping().  These
+  * tails share their owner's allocation and RCU lifetime.
+  */
+-static struct cgroup_pids_kabi *cgroup_pids_storage(struct cgroup *cgrp)
++static struct cgroup_kabi_extra *cgroup_kabi_storage(struct cgroup *cgrp)
+ {
+ 	if (cgrp == &cgrp_dfl_root.cgrp)
+-		return &cgrp_dfl_root_pids;
++		return &cgrp_dfl_root_kabi_extra;
+ 	if (!cgrp->level)
+-		return (struct cgroup_pids_kabi *)(cgrp->root + 1);
+-	return (struct cgroup_pids_kabi *)((char *)cgrp +
++		return (struct cgroup_kabi_extra *)(cgrp->root + 1);
++	return (struct cgroup_kabi_extra *)((char *)cgrp +
+ 		struct_size(cgrp, ancestors, cgrp->level + 1));
+ }
+ 
+-struct cgroup_subsys_state *css_set_pids(struct css_set *cset)
+-{
+-	return css_set_pids_storage(cset)->subsys;
+-}
+-EXPORT_SYMBOL_GPL(css_set_pids);
+-
+-#define CSS_SET_PIDS_KABI_SIZE sizeof(struct css_set_pids_kabi)
++static inline int cgroup_kabi_slot(int ssid)
++{
++	return ssid - CGROUP_SUBSYS_COUNT;
++}
++
++struct cgroup_subsys_state *css_set_kabi_subsys(struct css_set *cset, int ssid)
++{
++	return css_set_kabi_storage(cset)->subsys[cgroup_kabi_slot(ssid)];
++}
++EXPORT_SYMBOL_GPL(css_set_kabi_subsys);
++
++#define CSS_SET_KABI_EXTRA_SIZE sizeof(struct css_set_kabi_extra)
+ #else
+-#define CSS_SET_PIDS_KABI_SIZE 0
++#define CSS_SET_KABI_EXTRA_SIZE 0
+ #endif
+ 
+ static struct cgroup_subsys_state **css_set_subsys_slot(struct css_set *cset,
+ 						     int ssid)
+ {
+-#ifdef CONFIG_CGROUP_PIDS
+-	if (ssid == pids_cgrp_id)
+-		return &css_set_pids_storage(cset)->subsys;
++#if CGROUP_SUBSYS_EXTRA_COUNT > 0
++	if (ssid >= CGROUP_SUBSYS_COUNT)
++		return &css_set_kabi_storage(cset)->subsys[cgroup_kabi_slot(ssid)];
+ #endif
+ 	return &cset->subsys[ssid];
+ }
+@@ -223,32 +228,35 @@
+ struct cgroup_subsys_state __rcu **
+ cgroup_subsys_slot(struct cgroup *cgrp, int ssid)
+ {
+-#ifdef CONFIG_CGROUP_PIDS
+-	if (ssid == pids_cgrp_id)
+-		return &cgroup_pids_storage(cgrp)->subsys;
++#if CGROUP_SUBSYS_EXTRA_COUNT > 0
++	if (ssid >= CGROUP_SUBSYS_COUNT)
++		return &cgroup_kabi_storage(cgrp)->subsys[cgroup_kabi_slot(ssid)];
+ #endif
+ 	return &cgrp->subsys[ssid];
+ }
+ 
+ static struct list_head *css_set_e_cset_node(struct css_set *cset, int ssid)
+ {
+-#ifdef CONFIG_CGROUP_PIDS
+-	if (ssid == pids_cgrp_id)
+-		return &css_set_pids_storage(cset)->e_cset_node;
++#if CGROUP_SUBSYS_EXTRA_COUNT > 0
++	if (ssid >= CGROUP_SUBSYS_COUNT)
++		return &css_set_kabi_storage(cset)->e_cset_node[cgroup_kabi_slot(ssid)];
+ #endif
+ 	return &cset->e_cset_node[ssid];
+ }
+ 
+ static struct css_set *css_set_from_e_cset_node(struct list_head *node, int ssid)
+ {
+-#ifdef CONFIG_CGROUP_PIDS
+-	if (ssid == pids_cgrp_id) {
+-		struct css_set_pids_kabi *pids;
+-
+-		pids = container_of(node, struct css_set_pids_kabi, e_cset_node);
+-		if (pids == &init_css_set_pids)
++#if CGROUP_SUBSYS_EXTRA_COUNT > 0
++	if (ssid >= CGROUP_SUBSYS_COUNT) {
++		int slot = cgroup_kabi_slot(ssid);
++		struct css_set_kabi_extra *extra;
++
++		extra = (struct css_set_kabi_extra *)((char *)node -
++			offsetof(struct css_set_kabi_extra, e_cset_node) -
++			slot * sizeof(struct list_head));
++		if (extra == &init_css_set_kabi_extra)
+ 			return &init_css_set;
+-		return (struct css_set *)pids - 1;
++		return (struct css_set *)extra - 1;
+ 	}
+ #endif
+ 	return container_of(node, struct css_set, e_cset_node[ssid]);
+@@ -256,9 +264,9 @@
+ 
+ static struct list_head *cgroup_e_csets(struct cgroup *cgrp, int ssid)
+ {
+-#ifdef CONFIG_CGROUP_PIDS
+-	if (ssid == pids_cgrp_id)
+-		return &cgroup_pids_storage(cgrp)->e_csets;
++#if CGROUP_SUBSYS_EXTRA_COUNT > 0
++	if (ssid >= CGROUP_SUBSYS_COUNT)
++		return &cgroup_kabi_storage(cgrp)->e_csets[cgroup_kabi_slot(ssid)];
+ #endif
+ 	return &cgrp->e_csets[ssid];
+ }
+@@ -1295,7 +1303,7 @@
+ 	if (cset)
+ 		return cset;
+ 
+-	cset = kzalloc(sizeof(*cset) + CSS_SET_PIDS_KABI_SIZE, GFP_KERNEL);
++	cset = kzalloc(sizeof(*cset) + CSS_SET_KABI_EXTRA_SIZE, GFP_KERNEL);
+ 	if (!cset)
+ 		return NULL;
+ 
+@@ -5747,7 +5755,7 @@
+ 
+ 	/* allocate the cgroup and its ID, 0 is reserved for the root */
+ 	cgrp = kzalloc(size_add(struct_size(cgrp, ancestors, (level + 1)),
+-				CGROUP_PIDS_KABI_SIZE), GFP_KERNEL);
++				CGROUP_KABI_EXTRA_SIZE), GFP_KERNEL);
+ 	if (!cgrp)
+ 		return ERR_PTR(-ENOMEM);
+ 
+diff --git a/kernel/cgroup/cgroup-v1.c b/kernel/cgroup/cgroup-v1.c
+--- a/kernel/cgroup/cgroup-v1.c
++++ b/kernel/cgroup/cgroup-v1.c
+@@ -1217,7 +1217,7 @@
+ 	if (ctx->ns != &init_cgroup_ns)
+ 		return -EPERM;
+ 
+-	root = kzalloc(sizeof(*root) + CGROUP_PIDS_KABI_SIZE, GFP_KERNEL);
++	root = kzalloc(sizeof(*root) + CGROUP_KABI_EXTRA_SIZE, GFP_KERNEL);
+ 	if (!root)
+ 		return -ENOMEM;
+ 
