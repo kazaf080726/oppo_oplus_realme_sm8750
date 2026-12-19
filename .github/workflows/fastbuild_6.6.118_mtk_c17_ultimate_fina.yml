@@ -177,7 +177,7 @@ jobs:
           set -euo pipefail
           cd kernel_workspace/common
           curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/other_patch/fengchi_oneplus_ace5_ultra.patch" -o /tmp/fengchi.patch
-          echo "7d29db1aeac688cec83e6973bd7e1e82c6f238b0b39b573fdc13b55180ae34bc  /tmp/fengchi.patch" | sha256sum -c -
+          echo "3260409ec802b1305d15972edc728742ba30ad493e67dad731a2e2436d55b921  /tmp/fengchi.patch" | sha256sum -c -
           patch -p1 -F 3 --batch < /tmp/fengchi.patch
           grep -qx 'CONFIG_HMBIRD_SCHED=y' arch/arm64/configs/gki_defconfig
           if grep -qx 'CONFIG_SCHED_CLASS_EXT=y' arch/arm64/configs/gki_defconfig; then
