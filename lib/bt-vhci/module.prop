@@ -1,0 +1,6 @@
+id=bt-vhci
+name=BT VHCI (hci_vhci)
+version=v1.0.0
+versionCode=1
+author=C17 Ultimate Kernel
+description=Load stock hci_vhci.ko for /dev/vhci without replacing the stock Bluetooth core.

@@ -14,7 +14,7 @@ env:
   FINASU_MANAGER_PACKAGE: 'me.yuki.fina'
   FINASU_MANAGER_SIZE: '0x02cc'
   FINASU_MANAGER_HASH: '2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458'
-  CCACHE_KEY: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate7
+  CCACHE_KEY: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate8
 
 on:
   workflow_dispatch:
@@ -228,10 +228,10 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate6-Droidspaces-${{ runner.os }}-${{ github.ref_name }}
+          key: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate7-Droidspaces-${{ runner.os }}-${{ github.ref_name }}
           restore-keys: |
-            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate6-Droidspaces-${{ runner.os }}-
-            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate6-Droidspaces-
+            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate7-Droidspaces-${{ runner.os }}-
+            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate7-Droidspaces-
 
       - name: 拉取公共预置 ccache 缓存
         env:
@@ -687,8 +687,7 @@ jobs:
             echo "CONFIG_NTSYNC=y" >> ./arch/arm64/configs/gki_defconfig
             if [[ "${{ github.event.inputs.droidspaces_enable }}" == "extend" ]]; then
               echo "正在启用容器环境扩展支持..."
-              # 开启虚拟 HCI 设备支持
-              echo "CONFIG_BT_HCIVHCI=y" >> ./arch/arm64/configs/gki_defconfig
+              # BT VHCI 已改为无条件启用（见“添加制作名称”步骤），extend 不重复追加
               # 开启 systemd-coredump 支持
               echo "CONFIG_STATIC_USERMODEHELPER=n" >> ./arch/arm64/configs/gki_defconfig
               # 添加 Lindroid EVDI DRM 驱动
@@ -715,11 +714,8 @@ jobs:
           set -euo pipefail
           cd kernel_workspace
           f=./common/arch/arm64/configs/gki_defconfig
-          # NF_TABLES 会改变 struct net 布局并影响大量 C17 vendor 模块 CRC，暂不在本
-          # GKI 6.6 基础树上启用（需要单独做 KABI patch）；BT 保持原厂 BT=m，
-          # 不抢 vendor 蓝牙栈（hci_vhci 需要额外构建 hci_vhci.ko）。
-          # 也不启用 CGROUP_DEVICE：CGROUP_SUBSYS_COUNT 会进入 struct css_set，
-          # 进而改变 struct task_struct 以及 1388 个 C17 导出符号的 CRC。
+          # NF_TABLES / CGROUP_DEVICE 已由专门 KABI 补丁保持 struct net / css_set 布局；
+          # BT 保持原厂 BT=m，不抢 vendor 蓝牙栈（hci_vhci 由单独构建的模块提供）。
           cat >> "$f" <<'EOF'
           CONFIG_ZRAM_WRITEBACK=y
           EOF
@@ -731,6 +727,18 @@ jobs:
           sed -i 's/^void machine_kexec(struct kimage \*kimage)$/void __nocfi machine_kexec(struct kimage *kimage)/' common/arch/arm64/kernel/machine_kexec.c
           grep -q '^void __nocfi machine_kexec(struct kimage \*kimage)$' common/arch/arm64/kernel/machine_kexec.c
           echo "ZRAM_WRITEBACK / 可选 kexec 配置已追加；machine_kexec 已加 __nocfi"
+
+      - name: 应用 kexec genksyms KABI guard（恢复 15 个导出 CRC）
+        if: inputs.kexec_enable
+        run: |
+          set -euo pipefail
+          cd kernel_workspace/common
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/other_patch/kexec_kabi/kexec-genksyms-guard.patch" -o /tmp/kexec-kabi-guard.patch
+          echo "4a91ab2ce9aa21a615de5ad30c8082018a3b8c513bd19525e809e11de6cdd6c0  /tmp/kexec-kabi-guard.patch" | sha256sum -c -
+          patch -p1 -F 3 --batch < /tmp/kexec-kabi-guard.patch
+          grep -q 'defined(CONFIG_KEXEC_CORE) && !defined(__GENKSYMS__)' include/linux/kexec.h
+          grep -q '^#ifndef __GENKSYMS__$' drivers/base/cpu.c
+          echo "  OK kexec genksyms guard：kexec.h/cpu.c 的 genksyms 视图恢复为离 kexec 基线"
 
       - name: 添加制作名称
         run: |
@@ -751,6 +759,8 @@ jobs:
           fi
           sed -i 's/${scm_version}//' ./common/scripts/setlocalversion
           echo "CONFIG_LOCALVERSION_AUTO=n" >> ./common/arch/arm64/configs/gki_defconfig
+          # 始终启用 hci_vhci.ko；BT 核心保持原厂方式 CONFIG_BT=m，禁止改为内建 =y。
+          echo "CONFIG_BT_HCIVHCI=m" >> ./common/arch/arm64/configs/gki_defconfig
            
 
       - name: 清理补丁 rejects（本地验证过的等价修复）
@@ -923,6 +933,45 @@ jobs:
             kernel_workspace/common/out/System.map
             kernel_workspace/common/out/vmlinux.symvers
 
+      - name: 构建并签名 hci_vhci.ko（保留原厂蓝牙核心，仅新增 VHCI 模块）
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/kernel_workspace/common"
+          export PATH="$GITHUB_WORKSPACE/kernel_workspace/clang18/bin:$GITHUB_WORKSPACE/kernel_workspace/build-tools/bin:$PATH"
+          WS="$GITHUB_WORKSPACE/kernel_workspace"
+          grep -qx 'CONFIG_BT_HCIVHCI=m' out/.config || { echo "::error::CONFIG_BT_HCIVHCI 不是 m"; exit 1; }
+          # Image 构建只产出 vmlinux.symvers；补跑 modules_prepare 以生成 scripts/module.lds。
+          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" HOSTLD=ld.lld O=out \
+            KCFLAGS+=-O2 KCFLAGS+=-Wno-error modules_prepare
+          # out/Module.symvers = 本次 Image 的 vmlinux CRC + C17 bluetooth.ko 公共导出 CRC。
+          # 不构建/不安装 bluetooth.ko；只借它的导出表让 modpost 生成正确的 __versions。
+          [ -s out/vmlinux.symvers ] || { echo "::error::out/vmlinux.symvers 缺失"; exit 1; }
+          cp out/vmlinux.symvers out/Module.symvers
+          cat "$GITHUB_WORKSPACE/lib/c17_bluetooth_common.symvers" >> out/Module.symvers
+          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" HOSTLD=ld.lld O=out \
+            KCFLAGS+=-O2 KCFLAGS+=-Wno-error KCFLAGS+=-Wno-unused-command-line-argument \
+            M=drivers/bluetooth modules
+          # 同轮构建的临时签名密钥（已内嵌 Image）签名；签名后禁止 strip。
+          test -s out/drivers/bluetooth/hci_vhci.ko
+          out/scripts/sign-file sha1 out/certs/signing_key.pem out/certs/signing_key.x509 out/drivers/bluetooth/hci_vhci.ko
+          grep -a -q '~Module signature appended~' out/drivers/bluetooth/hci_vhci.ko
+          readelf -p .modinfo out/drivers/bluetooth/hci_vhci.ko | grep -F 'vermagic=6.6.118-android15-8-gb1422e39c313-abogki552867473-4k SMP preempt mod_unload modversions aarch64'
+          readelf -p .modinfo out/drivers/bluetooth/hci_vhci.ko | grep -F 'depends=bluetooth'
+          readelf -SW out/drivers/bluetooth/hci_vhci.ko | grep -q '__versions'
+          cp out/drivers/bluetooth/hci_vhci.ko "$WS/hci_vhci.ko"
+          # 组装 KSU 模块 zip；只打包 hci_vhci.ko 与其加载脚本，不打包同轮编出的其它 *.ko。
+          rm -rf "$WS/bt-vhci-module"
+          mkdir -p "$WS/bt-vhci-module"
+          cp "$GITHUB_WORKSPACE/lib/bt-vhci/module.prop" "$WS/bt-vhci-module/"
+          cp "$GITHUB_WORKSPACE/lib/bt-vhci/service.sh" "$WS/bt-vhci-module/"
+          cp "$WS/hci_vhci.ko" "$WS/bt-vhci-module/hci_vhci.ko"
+          chmod 0755 "$WS/bt-vhci-module/service.sh"
+          rm -f "$WS/bt-vhci.zip"
+          (cd "$WS/bt-vhci-module" && zip -q -r "$WS/bt-vhci.zip" ./*)
+          sha256sum "$WS/hci_vhci.ko" "$WS/bt-vhci.zip"
+
       - name: 校验 FinaSU 必需配置
         run: |
           set -euo pipefail
@@ -979,12 +1028,16 @@ jobs:
             for k in CONFIG_KEXEC CONFIG_KEXEC_FILE; do
               grep -qx "${k}=y" "$cfg" || { echo "::error::缺少 ${k}=y"; exit 1; }
             done
+            grep -q 'defined(CONFIG_KEXEC_CORE) && !defined(__GENKSYMS__)' include/linux/kexec.h
+            grep -q '^#ifndef __GENKSYMS__$' drivers/base/cpu.c
           fi
           grep -qx 'CONFIG_CGROUP_DEVICE=y' "$cfg" || { echo "::error::缺少 CONFIG_CGROUP_DEVICE=y"; exit 1; }
           if grep -qx 'CONFIG_CGROUP_CPUACCT=y' "$cfg"; then echo "::error::CPUACCT 必须关闭（devices 复用其槽位）"; exit 1; fi
           grep -q 'SUBSYS(devices)' include/linux/cgroup_subsys.h
           grep -q '^void __nocfi machine_kexec(struct kimage \*kimage)$' arch/arm64/kernel/machine_kexec.c
           grep -qx 'CONFIG_BT=m' "$cfg" || { echo "::error::CONFIG_BT 不是原厂 m"; exit 1; }
+          grep -qx 'CONFIG_BT_HCIVHCI=m' "$cfg" || { echo "::error::CONFIG_BT_HCIVHCI 必须为 m"; exit 1; }
+          grep -qx 'CONFIG_DEV_COREDUMP=y' "$cfg" || { echo "::error::CONFIG_DEV_COREDUMP 未启用"; exit 1; }
           if grep -qx 'CONFIG_KPM=y' "$cfg"; then echo "::error::KPN 不能与 CONFIG_KPM=y 共存"; exit 1; fi
           if [ "${{ inputs.hmbird_enable }}" = "true" ]; then
             grep -qx 'CONFIG_HMBIRD_SCHED=y' "$cfg" || { echo "::error::缺少 CONFIG_HMBIRD_SCHED=y"; exit 1; }
@@ -1102,6 +1155,22 @@ jobs:
             echo "5ab7baab6035880ada81601a3ee87d3d9feb9ea11bd348096bfe6294f0ee5eac  kpn.zip" | sha256sum -c -
             echo "KPN pinned: KPatch-Next build-141"
           fi
+          cp ../bt-vhci.zip ./bt-vhci.zip
+          cat >> ./anykernel.sh <<'EOF'
+          if [ -f "$AKHOME/bt-vhci.zip" ]; then
+              MODULE_PATH="$AKHOME/bt-vhci.zip"
+              KSUD_PATH="/data/adb/ksud"
+              if [ -f "$KSUD_PATH" ]; then
+                  ui_print "Installing BT VHCI Module..."
+                  /data/adb/ksud module install "$MODULE_PATH"
+                  ui_print "Installation Complete!"
+              else
+                  ui_print "KSUD Not Found, skipping BT VHCI module installation..."
+              fi
+          else
+              ui_print "BT VHCI module Not Found, skipping BT VHCI module installation..."
+          fi
+          EOF
           if [[ -n "${{ github.event.inputs.kernel_suffix }}" ]]; then
             AK3_NAME=AnyKernel3_${KSU_TYPENAME}_${{ env.KSUVER }}_${{ env.KERNEL_VERSION }}_${{ github.event.inputs.kernel_suffix }}.zip
           else
@@ -1128,6 +1197,7 @@ jobs:
           echo "LZ4: ${{ github.event.inputs.lz4_enable }}" >> ./ak3.log
           echo "LZ4KD: ${{ github.event.inputs.lz4kd_enable }} (built-in zram + LZ4K/LZ4KD, default compressor lz4kd)" >> ./ak3.log
           echo "KPN plugin: build-141 sha256=5ab7baab6035880ada81601a3ee87d3d9feb9ea11bd348096bfe6294f0ee5eac" >> ./ak3.log
+          echo "BT VHCI: signed hci_vhci.ko + bt-vhci.zip (KSU module; stock bluetooth core/modules untouched)" >> ./ak3.log
           if [[ "${{ github.event.inputs.kpm_enable }}" == "true" ]]; then
             echo "KPN pre-embedded: Image patched by kptools d05 + kpimg build-141 (0xd05); kpn.zip module still installed by AK3" >> ./ak3.log
           fi
@@ -1159,6 +1229,17 @@ jobs:
             unzip -p "$z" kpn.zip > /tmp/kpn_from_ak3.zip
             echo "5ab7baab6035880ada81601a3ee87d3d9feb9ea11bd348096bfe6294f0ee5eac  /tmp/kpn_from_ak3.zip" | sha256sum -c -
           fi
+          grep -qx 'bt-vhci.zip' /tmp/c17-all-ak3-list.txt
+          unzip -p "$z" bt-vhci.zip > /tmp/bt-vhci_from_ak3.zip
+          unzip -tq /tmp/bt-vhci_from_ak3.zip > /dev/null
+          unzip -Z1 /tmp/bt-vhci_from_ak3.zip > /tmp/bt-vhci-from-ak3-list.txt
+          for f in module.prop service.sh hci_vhci.ko; do
+            grep -qx "$f" /tmp/bt-vhci-from-ak3-list.txt || { echo "::error::bt-vhci.zip 缺少 $f"; exit 1; }
+          done
+          unzip -p /tmp/bt-vhci_from_ak3.zip hci_vhci.ko > /tmp/hci_vhci_from_ak3.ko
+          grep -a -q '~Module signature appended~' /tmp/hci_vhci_from_ak3.ko
+          readelf -p .modinfo /tmp/hci_vhci_from_ak3.ko | grep -F 'depends=bluetooth'
+          readelf -p .modinfo /tmp/hci_vhci_from_ak3.ko | grep -F 'vermagic=6.6.118-android15-8-gb1422e39c313-abogki552867473-4k SMP preempt mod_unload modversions aarch64'
           unzip -p "$z" Image > /tmp/c17-all-Image
           unzip -z "$z" > /tmp/c17-all-ak3-comment.txt
           for item in 'LZ4: true' 'LZ4KD: true' 'KPM: true' 'KSU Mode: Built-In'; do
@@ -1166,7 +1247,7 @@ jobs:
           done
           strings -a /tmp/c17-all-Image | grep -qi 'lz4kd'
           strings -a /tmp/c17-all-Image | grep -q 'zram'
-          echo "  OK AK3 含 Image/anykernel.sh；无旧 zram.zip；kpn.zip 校验通过"
+          echo "  OK AK3 含 Image/anykernel.sh；无旧 zram.zip；kpn.zip / bt-vhci.zip 校验通过"
 
       - name: 上传全功能校验元数据（.config / System.map / vmlinux.symvers）
         uses: actions/upload-artifact@v7
@@ -1272,7 +1353,7 @@ jobs:
           - 按 C17 全量包 17.0.1.200 的 796 个 vendor 模块做全量符号/CRC 校验
           - 全功能：LZ4 1.10.0 + zstd 1.5.7；保留原厂 OPPO hybridswap（ZRAM=m）+ LZ4K/LZ4KD crypto；KPN build-141 预嵌 Image + kpn.zip；BBR 默认 + ADIOS 默认（service.d 脚本）
           - 保留 SUSFS/NoMount/Droidspaces=extend/CFS+PIDS/ADIOS/Re-Kernel/网络增强/BBR/BBG
-          - 注意：HMBIRD 代码已编入但默认未启用（scx_enable=0）；kexec/NF_TABLES/CGROUP_DEVICE/BT VHCI 本包未启用；LZ4KD 已被 OPPO zram 接受但开机默认仍为 OPPO 的 lz4
+          - 注意：HMBIRD 为 legacy 内核调度类（已编入；通过 HMBIRD 服务脚本 save_gov→scx→heartbeat 启用；C17 6.6 无 hmbird_II/BPF 完整风驰，游戏场景官方 HAL 会 fallback default scheduler）；kexec 已启用（kCFI __nocfi + genksyms KABI guard）；NF_TABLES 与 CGROUP_DEVICE（方案B，关闭 cpuacct）已启用；BT VHCI 通过 hci_vhci.ko + bt-vhci.zip 启用并保留原厂蓝牙核心；LZ4KD 开机默认通过 post-fs-data.d 早期覆盖脚本设为 lz4kd（ADIOS/HMBIRD 服务脚本与 LZ4KD 覆盖脚本为手机 /data/adb 附件，不在本 zip）
           
           ### 📋 安装方法 | Installation Guide
           1. 若你的手机已经安装了第三方Recovery（如TWRP)，可下载对应机型的AnyKernel刷机包后进入Recovery模式，通过Recovery刷入刷机包后重启设备；
