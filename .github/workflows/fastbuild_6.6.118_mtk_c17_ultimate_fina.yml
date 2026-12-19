@@ -715,8 +715,8 @@ jobs:
           EOF
           # 上游 kexec + kCFI 的 6.6 回移：指示 machine_kexec 间接调用 arm64_relocate_new_kernel
           # 时不走 kCFI 检查，否则 kexec -e 会在 "Bye!" 后 Oops。
-          sed -i 's/^void machine_kexec(struct kimage \*kimage)$/void __nocfi machine_kexec(struct kimage *kimage)/' arch/arm64/kernel/machine_kexec.c
-          grep -q '^void __nocfi machine_kexec(struct kimage \*kimage)$' arch/arm64/kernel/machine_kexec.c
+          sed -i 's/^void machine_kexec(struct kimage \*kimage)$/void __nocfi machine_kexec(struct kimage *kimage)/' common/arch/arm64/kernel/machine_kexec.c
+          grep -q '^void __nocfi machine_kexec(struct kimage \*kimage)$' common/arch/arm64/kernel/machine_kexec.c
           echo "kexec / CGROUP_DEVICE / ZRAM_WRITEBACK 配置已追加；machine_kexec 已加 __nocfi"
 
       - name: 添加制作名称
