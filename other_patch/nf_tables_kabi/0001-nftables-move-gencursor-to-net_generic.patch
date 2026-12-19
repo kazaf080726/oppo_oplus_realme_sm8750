@@ -1,0 +1,145 @@
+From: net-kabi research <net-kabi@local>
+Subject: [PATCH] netfilter: nf_tables: move gencursor into nftables_pernet (KABI-safe NF_TABLES)
+
+Upstream 6.6 already keeps all nf_tables per-net data except the one-byte
+generation cursor in net_generic() (struct nftables_pernet).  Enabling
+CONFIG_NF_TABLES on a vendor kernel frozen with NF_TABLES=n would otherwise
+insert struct netns_nftables (16 bytes with its Android KABI reserve) into
+struct net, shifting every following member and changing the genksyms CRC
+of every exported symbol that transitively references struct net.
+
+Move the cursor into the existing per-net nftables_pernet allocation and
+drop the struct net member.  struct net is then independent of
+CONFIG_NF_TABLES and the existing C17 symbol CRCs are preserved.
+
+Untested draft for 6.6.89-based OnePlus MT6991 C16 tree used by the C17 port.
+diff --git a/include/net/net_namespace.h b/include/net/net_namespace.h
+--- a/include/net/net_namespace.h
++++ b/include/net/net_namespace.h
+@@ -145,9 +145,6 @@
+ 	struct netns_nf		nf;
+ #if defined(CONFIG_NF_CONNTRACK) || defined(CONFIG_NF_CONNTRACK_MODULE)
+ 	struct netns_ct		ct;
+-#endif
+-#if defined(CONFIG_NF_TABLES) || defined(CONFIG_NF_TABLES_MODULE)
+-	struct netns_nftables	nft;
+ #endif
+ #if IS_ENABLED(CONFIG_NF_FLOW_TABLE)
+ 	struct netns_ft ft;
+diff --git a/include/net/netfilter/nf_tables.h b/include/net/netfilter/nf_tables.h
+--- a/include/net/netfilter/nf_tables.h
++++ b/include/net/netfilter/nf_tables.h
+@@ -1496,6 +1496,35 @@
+ #define MODULE_ALIAS_NFT_OBJ(type) \
+ 	MODULE_ALIAS("nft-obj-" __stringify(type))
+ 
++/*
++ * Keep the nf_tables generation cursor in the net_generic per-net data
++ * instead of struct net.  NF_TABLES may be enabled on a kernel whose
++ * vendor ABI was frozen with it disabled; moving this single byte out of
++ * struct net keeps that structure's layout (and all derived symbol CRCs)
++ * unchanged.
++ */
++struct nftables_pernet {
++	struct list_head	tables;
++	struct list_head	commit_list;
++	struct list_head	binding_list;
++	struct list_head	module_list;
++	struct list_head	notify_list;
++	struct mutex		commit_mutex;
++	u64			table_handle;
++	u64			tstamp;
++	unsigned int		base_seq;
++	unsigned int		gc_seq;
++	u8			gencursor;
++	u8			validate_state;
++};
++
++extern unsigned int nf_tables_net_id;
++
++static inline struct nftables_pernet *nft_pernet(const struct net *net)
++{
++	return net_generic(net, nf_tables_net_id);
++}
++
+ #if IS_ENABLED(CONFIG_NF_TABLES)
+ 
+ /*
+@@ -1512,7 +1541,7 @@
+  */
+ static inline unsigned int nft_gencursor_next(const struct net *net)
+ {
+-	return net->nft.gencursor + 1 == 1 ? 1 : 0;
++	return nft_pernet(net)->gencursor + 1 == 1 ? 1 : 0;
+ }
+ 
+ static inline u8 nft_genmask_next(const struct net *net)
+@@ -1523,7 +1552,7 @@
+ static inline u8 nft_genmask_cur(const struct net *net)
+ {
+ 	/* Use READ_ONCE() to prevent refetching the value for atomicity */
+-	return 1 << READ_ONCE(net->nft.gencursor);
++	return 1 << READ_ONCE(nft_pernet(net)->gencursor);
+ }
+ 
+ #define NFT_GENMASK_ANY		((1 << 0) | (1 << 1))
+@@ -1789,27 +1818,6 @@
+ static inline int nft_request_module(struct net *net, const char *fmt, ...) { return -ENOENT; }
+ #endif
+ 
+-struct nftables_pernet {
+-	struct list_head	tables;
+-	struct list_head	commit_list;
+-	struct list_head	binding_list;
+-	struct list_head	module_list;
+-	struct list_head	notify_list;
+-	struct mutex		commit_mutex;
+-	u64			table_handle;
+-	u64			tstamp;
+-	unsigned int		base_seq;
+-	unsigned int		gc_seq;
+-	u8			validate_state;
+-};
+-
+-extern unsigned int nf_tables_net_id;
+-
+-static inline struct nftables_pernet *nft_pernet(const struct net *net)
+-{
+-	return net_generic(net, nf_tables_net_id);
+-}
+-
+ static inline u64 nft_net_tstamp(const struct net *net)
+ {
+ 	return nft_pernet(net)->tstamp;
+diff --git a/net/netfilter/nf_tables_api.c b/net/netfilter/nf_tables_api.c
+--- a/net/netfilter/nf_tables_api.c
++++ b/net/netfilter/nf_tables_api.c
+@@ -10254,7 +10254,7 @@
+ 	gc_seq = nft_gc_seq_begin(nft_net);
+ 
+ 	/* step 3. Start new generation, rules_gen_X now in use. */
+-	net->nft.gencursor = nft_gencursor_next(net);
++	nft_net->gencursor = nft_gencursor_next(net);
+ 
+ 	list_for_each_entry_safe(trans, next, &nft_net->commit_list, list) {
+ 		nf_tables_commit_audit_collect(&adl, trans->ctx.table,
+@@ -11424,6 +11424,7 @@
+ 	mutex_init(&nft_net->commit_mutex);
+ 	nft_net->base_seq = 1;
+ 	nft_net->gc_seq = 0;
++	nft_net->gencursor = 0;
+ 	nft_net->validate_state = NFT_VALIDATE_SKIP;
+ 
+ 	return 0;
+diff --git a/net/netfilter/nf_tables_core.c b/net/netfilter/nf_tables_core.c
+--- a/net/netfilter/nf_tables_core.c
++++ b/net/netfilter/nf_tables_core.c
+@@ -259,7 +259,7 @@
+ 	struct nft_regs regs = {};
+ 	unsigned int stackptr = 0;
+ 	struct nft_jumpstack jumpstack[NFT_JUMP_STACK_SIZE];
+-	bool genbit = READ_ONCE(net->nft.gencursor);
++	bool genbit = READ_ONCE(nft_pernet(net)->gencursor);
+ 	struct nft_rule_blob *blob;
+ 	struct nft_traceinfo info;
+ 
