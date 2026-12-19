@@ -841,10 +841,13 @@ jobs:
           grep -q '__tracepoint_android_vh_page_cache_ra_order_bypass' out/System.map
           grep -q '__tracepoint_android_vh_mm_get_zone_mark' out/System.map
           grep -q 'cgroup_add_dfl_cftypes' out/System.map
-          test -s out/Module.symvers
+          SYMVERS=""
+          if [ -s out/Module.symvers ]; then SYMVERS=out/Module.symvers; elif [ -s out/vmlinux.symvers ]; then SYMVERS=out/vmlinux.symvers; fi
+          if [ -z "$SYMVERS" ]; then echo "::error::找不到 out/Module.symvers 或 out/vmlinux.symvers"; exit 1; fi
+          echo "使用 $SYMVERS 做 CRC 校验"
           curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/lib/c17_module_crc_manifest.json" -o /tmp/c17_module_crc_manifest.json
           curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/lib/verify_c17_abi.py" -o /tmp/verify_c17_abi.py
-          python3 /tmp/verify_c17_abi.py out/Module.symvers /tmp/c17_module_crc_manifest.json
+          python3 /tmp/verify_c17_abi.py "$SYMVERS" /tmp/c17_module_crc_manifest.json
       - name: 保存新的 ccache 缓存
         if: always() && (inputs.ccache_update || steps.ccache-restore.outputs.cache-hit != 'true')
         uses: actions/cache/save@v5

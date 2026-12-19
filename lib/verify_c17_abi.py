@@ -16,7 +16,7 @@ if len(sys.argv) != 3:
 sv = {}
 for line in Path(sys.argv[1]).read_text(errors="replace").splitlines():
     p = line.split()
-    if len(p) >= 4 and p[0].startswith("0x"):
+    if len(p) >= 2 and p[0].startswith("0x"):
         sv[p[1]] = int(p[0], 16)
 
 manifest = {k: int(v) for k, v in json.loads(Path(sys.argv[2]).read_text()).items()}
