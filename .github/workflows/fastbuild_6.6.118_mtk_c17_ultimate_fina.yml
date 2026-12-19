@@ -14,7 +14,7 @@ env:
   FINASU_MANAGER_PACKAGE: 'me.yuki.fina'
   FINASU_MANAGER_SIZE: '0x02cc'
   FINASU_MANAGER_HASH: '2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458'
-  CCACHE_KEY: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate
+  CCACHE_KEY: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate2
 
 on:
   workflow_dispatch:
@@ -217,10 +217,10 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-fina-ecsv4-mtk_6.6.118_c17_all-Droidspaces-${{ runner.os }}-${{ github.ref_name }}
+          key: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate-Droidspaces-${{ runner.os }}-${{ github.ref_name }}
           restore-keys: |
-            ccache-fina-ecsv4-mtk_6.6.118_c17_all-Droidspaces-${{ runner.os }}-
-            ccache-fina-ecsv4-mtk_6.6.118_c17_all-Droidspaces-
+            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate-Droidspaces-${{ runner.os }}-
+            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate-Droidspaces-
 
       - name: 拉取公共预置 ccache 缓存
         env:
@@ -874,6 +874,17 @@ jobs:
           ccache -s
           echo "编译后空间:"
           df -h
+
+      - name: 上传本次构建诊断元数据（.config / System.map / symvers）
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: c17-ultimate-build-meta
+          include-hidden-files: true
+          path: |
+            kernel_workspace/common/out/.config
+            kernel_workspace/common/out/System.map
+            kernel_workspace/common/out/vmlinux.symvers
 
       - name: 校验 FinaSU 必需配置
         run: |

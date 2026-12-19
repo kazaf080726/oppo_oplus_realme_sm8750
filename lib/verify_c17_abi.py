@@ -27,9 +27,9 @@ print(f"[c17-abi] Module.symvers entries: {len(sv)}")
 print(f"[c17-abi] C17 expected kernel symbols: {len(manifest)}")
 print(f"[c17-abi] missing: {len(missing)}")
 print(f"[c17-abi] CRC mismatch: {len(mismatch)}")
-for s in missing[:30]:
+for s in missing:
     print("  MISSING", s)
-for s, e, a in mismatch[:30]:
+for s, e, a in mismatch:
     print(f"  CRC  {s}: expected 0x{e:08x}, got 0x{a:08x}")
 if missing or mismatch:
     raise SystemExit(1)
