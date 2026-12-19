@@ -939,6 +939,13 @@ jobs:
           cd "$GITHUB_WORKSPACE/kernel_workspace/common"
           export PATH="$GITHUB_WORKSPACE/kernel_workspace/clang18/bin:$GITHUB_WORKSPACE/kernel_workspace/build-tools/bin:$PATH"
           WS="$GITHUB_WORKSPACE/kernel_workspace"
+          # 本工作流不用 actions/checkout；仓库被 clone 到 kernel_workspace/$GITHUB_ACTOR。
+          # 为避免依赖 clone 步（仅 lz4_enable 时执行），BT 资产直接从当前 ref 下载。
+          ASSET_DIR=/tmp/bt-vhci-assets
+          mkdir -p "$ASSET_DIR"
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/lib/c17_bluetooth_common.symvers" -o "$ASSET_DIR/c17_bluetooth_common.symvers"
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/lib/bt-vhci/module.prop" -o "$ASSET_DIR/module.prop"
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/lib/bt-vhci/service.sh" -o "$ASSET_DIR/service.sh"
           grep -qx 'CONFIG_BT_HCIVHCI=m' out/.config || { echo "::error::CONFIG_BT_HCIVHCI 不是 m"; exit 1; }
           # Image 构建只产出 vmlinux.symvers；补跑 modules_prepare 以生成 scripts/module.lds。
           make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
@@ -948,7 +955,7 @@ jobs:
           # 不构建/不安装 bluetooth.ko；只借它的导出表让 modpost 生成正确的 __versions。
           [ -s out/vmlinux.symvers ] || { echo "::error::out/vmlinux.symvers 缺失"; exit 1; }
           cp out/vmlinux.symvers out/Module.symvers
-          cat "$GITHUB_WORKSPACE/lib/c17_bluetooth_common.symvers" >> out/Module.symvers
+          cat "$ASSET_DIR/c17_bluetooth_common.symvers" >> out/Module.symvers
           make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" HOSTLD=ld.lld O=out \
             KCFLAGS+=-O2 KCFLAGS+=-Wno-error KCFLAGS+=-Wno-unused-command-line-argument \
@@ -964,8 +971,8 @@ jobs:
           # 组装 KSU 模块 zip；只打包 hci_vhci.ko 与其加载脚本，不打包同轮编出的其它 *.ko。
           rm -rf "$WS/bt-vhci-module"
           mkdir -p "$WS/bt-vhci-module"
-          cp "$GITHUB_WORKSPACE/lib/bt-vhci/module.prop" "$WS/bt-vhci-module/"
-          cp "$GITHUB_WORKSPACE/lib/bt-vhci/service.sh" "$WS/bt-vhci-module/"
+          cp "$ASSET_DIR/module.prop" "$WS/bt-vhci-module/"
+          cp "$ASSET_DIR/service.sh" "$WS/bt-vhci-module/"
           cp "$WS/hci_vhci.ko" "$WS/bt-vhci-module/hci_vhci.ko"
           chmod 0755 "$WS/bt-vhci-module/service.sh"
           rm -f "$WS/bt-vhci.zip"
