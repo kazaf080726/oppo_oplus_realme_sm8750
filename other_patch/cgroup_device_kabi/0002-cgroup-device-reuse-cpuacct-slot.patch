@@ -1,0 +1,53 @@
+From: net-kabi research <net-kabi@local>
+Subject: [PATCH] cgroup: reuse the cpuacct subsystem slot for cgroup v1 devices (KABI fallback)
+
+Fallback/experiment only: swap the dormant cpuacct controller out of the
+cgroup_subsys_id enumeration and put devices at the same index (2).  All
+existing cgroup IDs and CGROUP_SUBSYS_COUNT (7) stay numerically identical,
+so css_set/cgroup/cgroup_root layouts and symbol CRCs are unchanged.
+Requires CONFIG_CGROUP_CPUACCT=n and CONFIG_CGROUP_DEVICE=y (and the
+Droidspaces fix_cgroup_limits_kabi PIDS patch applied first).
+This removes the cpuacct controller; use the generic KABI extra-slot
+design instead if cpuacct must be preserved.
+diff --git a/include/linux/cgroup_subsys.h b/include/linux/cgroup_subsys.h
+--- a/include/linux/cgroup_subsys.h
++++ b/include/linux/cgroup_subsys.h
+@@ -9,6 +9,16 @@
+  * This file *must* be included with SUBSYS() defined.
+  */
+ 
++/*
++ * C17 KMI fallback: CGROUP_DEVICE reuses the (dormant) cpuacct subsystem
++ * slot so that CGROUP_SUBSYS_COUNT and every ABI-visible cgroup array keep
++ * their frozen size.  Both controllers cannot be registered at once; the
++ * build must be configured with CONFIG_CGROUP_CPUACCT=n.
++ */
++#if IS_ENABLED(CONFIG_CGROUP_DEVICE) && IS_ENABLED(CONFIG_CGROUP_CPUACCT)
++#error "C17 KMI: CGROUP_DEVICE reuses the cpuacct slot; disable CONFIG_CGROUP_CPUACCT"
++#endif
++
+ #if IS_ENABLED(CONFIG_CPUSETS)
+ SUBSYS(cpuset)
+ #endif
+@@ -17,7 +27,9 @@
+ SUBSYS(cpu)
+ #endif
+ 
+-#if IS_ENABLED(CONFIG_CGROUP_CPUACCT)
++#if IS_ENABLED(CONFIG_CGROUP_DEVICE)
++SUBSYS(devices)
++#elif IS_ENABLED(CONFIG_CGROUP_CPUACCT)
+ SUBSYS(cpuacct)
+ #endif
+ 
+@@ -27,10 +39,6 @@
+ 
+ #if IS_ENABLED(CONFIG_MEMCG)
+ SUBSYS(memory)
+-#endif
+-
+-#if IS_ENABLED(CONFIG_CGROUP_DEVICE)
+-SUBSYS(devices)
+ #endif
+ 
+ #if IS_ENABLED(CONFIG_CGROUP_FREEZER)

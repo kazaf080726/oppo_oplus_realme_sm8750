@@ -14,7 +14,7 @@ env:
   FINASU_MANAGER_PACKAGE: 'me.yuki.fina'
   FINASU_MANAGER_SIZE: '0x02cc'
   FINASU_MANAGER_HASH: '2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458'
-  CCACHE_KEY: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate6
+  CCACHE_KEY: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate7
 
 on:
   workflow_dispatch:
@@ -228,10 +228,10 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate5-Droidspaces-${{ runner.os }}-${{ github.ref_name }}
+          key: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate6-Droidspaces-${{ runner.os }}-${{ github.ref_name }}
           restore-keys: |
-            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate5-Droidspaces-${{ runner.os }}-
-            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate5-Droidspaces-
+            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate6-Droidspaces-${{ runner.os }}-
+            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate6-Droidspaces-
 
       - name: 拉取公共预置 ccache 缓存
         env:
@@ -817,6 +817,17 @@ jobs:
           grep -q 'nft_net->gencursor = 0;' net/netfilter/nf_tables_api.c
           if grep -q 'struct netns_nftables' include/net/net_namespace.h; then echo "::error::struct net 仍包含 nftables 成员"; exit 1; fi
           grep -nE '^CONFIG_(NF_TABLES|NF_TABLES_INET|NF_TABLES_ARP|NF_TABLES_NETDEV|NFT_)' arch/arm64/configs/gki_defconfig | head -30
+      - name: 启用 CGROUP_DEVICE（方案B：复用 cpuacct 槽，保持 CGROUP_SUBSYS_COUNT=7）
+        run: |
+          set -euo pipefail
+          cd kernel_workspace/common
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/other_patch/cgroup_device_kabi/0002-cgroup-device-reuse-cpuacct-slot.patch" -o /tmp/cgroup_device_kabi.patch
+          echo "a0709f3f0d6a011c1fc2b5c31cb0cb8c1651518f6d10563468dd9c755e707472  /tmp/cgroup_device_kabi.patch" | sha256sum -c -
+          patch -p1 -F 3 --batch < /tmp/cgroup_device_kabi.patch
+          f=arch/arm64/configs/gki_defconfig
+          sed -i '/^CONFIG_CGROUP_DEVICE=/d; /^# CONFIG_CGROUP_DEVICE is not set/d; /^CONFIG_CGROUP_CPUACCT=/d; /^# CONFIG_CGROUP_CPUACCT is not set/d' "$f"
+          printf 'CONFIG_CGROUP_DEVICE=y\n# CONFIG_CGROUP_CPUACCT is not set\n' >> "$f"
+          grep -nE 'CONFIG_CGROUP_(DEVICE|CPUACCT)' "$f"
       - name: 构建内核
         run: |
           WORKDIR="$(pwd)"
@@ -969,7 +980,9 @@ jobs:
               grep -qx "${k}=y" "$cfg" || { echo "::error::缺少 ${k}=y"; exit 1; }
             done
           fi
-          if grep -qx 'CONFIG_CGROUP_DEVICE=y' "$cfg"; then echo "::error::CGROUP_DEVICE 会改变 task_struct CRC，不能启用"; exit 1; fi
+          grep -qx 'CONFIG_CGROUP_DEVICE=y' "$cfg" || { echo "::error::缺少 CONFIG_CGROUP_DEVICE=y"; exit 1; }
+          if grep -qx 'CONFIG_CGROUP_CPUACCT=y' "$cfg"; then echo "::error::CPUACCT 必须关闭（devices 复用其槽位）"; exit 1; fi
+          grep -q 'SUBSYS(devices)' include/linux/cgroup_subsys.h
           grep -q '^void __nocfi machine_kexec(struct kimage \*kimage)$' arch/arm64/kernel/machine_kexec.c
           grep -qx 'CONFIG_BT=m' "$cfg" || { echo "::error::CONFIG_BT 不是原厂 m"; exit 1; }
           if grep -qx 'CONFIG_KPM=y' "$cfg"; then echo "::error::KPN 不能与 CONFIG_KPM=y 共存"; exit 1; fi
