@@ -14,7 +14,7 @@ env:
   FINASU_MANAGER_PACKAGE: 'me.yuki.fina'
   FINASU_MANAGER_SIZE: '0x02cc'
   FINASU_MANAGER_HASH: '2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458'
-  CCACHE_KEY: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate2
+  CCACHE_KEY: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate3
 
 on:
   workflow_dispatch:
@@ -26,6 +26,11 @@ on:
         default: 'fina'
         options:
           - 'fina'
+      hmbird_enable:
+        description: '是否启用风驰 HMBIRD（关闭则保留原版 sched_ext）'
+        required: true
+        type: boolean
+        default: 'true'
       susfs_enable:
         description: '是否开启susfs(用于增强隐藏环境挂载功能; 可能轻微增加耗电，上游更新导致不稳定时或不需要可关闭)'
         required: true
@@ -173,6 +178,7 @@ jobs:
           grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) = ' Makefile
 
       - name: 嵌入风驰 scx 调度器（HMBIRD，Ace 5 Ultra / MT6991）
+        if: inputs.hmbird_enable
         run: |
           set -euo pipefail
           cd kernel_workspace/common
@@ -217,10 +223,10 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate-Droidspaces-${{ runner.os }}-${{ github.ref_name }}
+          key: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate2-Droidspaces-${{ runner.os }}-${{ github.ref_name }}
           restore-keys: |
-            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate-Droidspaces-${{ runner.os }}-
-            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate-Droidspaces-
+            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate2-Droidspaces-${{ runner.os }}-
+            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate2-Droidspaces-
 
       - name: 拉取公共预置 ccache 缓存
         env:
@@ -934,16 +940,23 @@ jobs:
           grep -qx 'CONFIG_ZRAM=m' "$cfg" || { echo "::error::CONFIG_ZRAM 不是 m（会挤掉原厂 hybridswap）"; exit 1; }
           grep -qx 'CONFIG_ZSMALLOC=m' "$cfg" || { echo "::error::CONFIG_ZSMALLOC 不是 m"; exit 1; }
           if grep -qx 'CONFIG_ZRAM=y' "$cfg"; then echo "::error::generic zram 仍为内建"; exit 1; fi
-          echo "检查风驰 HMBIRD / kexec / CGROUP_DEVICE ..."
-          for k in CONFIG_HMBIRD_SCHED CONFIG_KEXEC CONFIG_KEXEC_FILE CONFIG_CGROUP_DEVICE CONFIG_ZRAM_WRITEBACK CONFIG_KALLSYMS_ALL; do
+          echo "检查 kexec / CGROUP_DEVICE / 调度器 ..."
+          for k in CONFIG_KEXEC CONFIG_KEXEC_FILE CONFIG_CGROUP_DEVICE CONFIG_ZRAM_WRITEBACK CONFIG_KALLSYMS_ALL; do
             grep -qx "${k}=y" "$cfg" || { echo "::error::缺少 ${k}=y"; exit 1; }
           done
           grep -q '^void __nocfi machine_kexec(struct kimage \*kimage)$' arch/arm64/kernel/machine_kexec.c
           grep -qx 'CONFIG_BT=m' "$cfg" || { echo "::error::CONFIG_BT 不是原厂 m"; exit 1; }
-          if grep -qx 'CONFIG_SCHED_CLASS_EXT=y' "$cfg"; then echo "::error::风驰与 sched_ext 同时开启"; exit 1; fi
           if grep -qx 'CONFIG_KPM=y' "$cfg"; then echo "::error::KPN 不能与 CONFIG_KPM=y 共存"; exit 1; fi
-          grep -q 'hmbird_sched_class' out/System.map || { echo "::error::System.map 缺少 hmbird_sched_class"; exit 1; }
-          grep -qi 'hmbird' out/arch/arm64/boot/Image || strings -a out/arch/arm64/boot/Image | grep -qi hmbird || { echo "::error::Image 缺少 hmbird 标记"; exit 1; }
+          if [ "${{ inputs.hmbird_enable }}" = "true" ]; then
+            grep -qx 'CONFIG_HMBIRD_SCHED=y' "$cfg" || { echo "::error::缺少 CONFIG_HMBIRD_SCHED=y"; exit 1; }
+            if grep -qx 'CONFIG_SCHED_CLASS_EXT=y' "$cfg"; then echo "::error::风驰与 sched_ext 同时开启"; exit 1; fi
+            grep -q 'hmbird_sched_class' out/System.map || { echo "::error::System.map 缺少 hmbird_sched_class"; exit 1; }
+            grep -q 'hmbird' out/System.map || { echo "::error::System.map 缺少 hmbird 符号"; exit 1; }
+          else
+            grep -qx 'CONFIG_SCHED_CLASS_EXT=y' "$cfg" || { echo "::error::关闭风驰后应有 CONFIG_SCHED_CLASS_EXT=y"; exit 1; }
+            if grep -qx 'CONFIG_HMBIRD_SCHED=y' "$cfg"; then echo "::error::关闭风驰但 CONFIG_HMBIRD_SCHED=y"; exit 1; fi
+            grep -q 'ext_sched_class' out/System.map || { echo "::error::System.map 缺少 ext_sched_class"; exit 1; }
+          fi
           grep -q 'kexec' out/System.map || { echo "::error::System.map 缺少 kexec 符号"; exit 1; }
           echo "检查保留的全功能符号 ..."
           for s in adios_init start_rekernel bbr_register __lsm_baseband_guard nomount_init ntsync_init ip_set_init; do
