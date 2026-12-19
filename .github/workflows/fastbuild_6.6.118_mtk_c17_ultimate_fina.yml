@@ -14,7 +14,7 @@ env:
   FINASU_MANAGER_PACKAGE: 'me.yuki.fina'
   FINASU_MANAGER_SIZE: '0x02cc'
   FINASU_MANAGER_HASH: '2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458'
-  CCACHE_KEY: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate4
+  CCACHE_KEY: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate5
 
 on:
   workflow_dispatch:
@@ -28,6 +28,11 @@ on:
           - 'fina'
       hmbird_enable:
         description: '是否启用风驰 HMBIRD（关闭则保留原版 sched_ext）'
+        required: true
+        type: boolean
+        default: 'true'
+      kexec_enable:
+        description: '是否启用 kexec（含 kCFI __nocfi 修复）；关闭可隔离 ABI'
         required: true
         type: boolean
         default: 'true'
@@ -223,10 +228,10 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate2-Droidspaces-${{ runner.os }}-${{ github.ref_name }}
+          key: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate4-Droidspaces-${{ runner.os }}-${{ github.ref_name }}
           restore-keys: |
-            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate2-Droidspaces-${{ runner.os }}-
-            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate2-Droidspaces-
+            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate4-Droidspaces-${{ runner.os }}-
+            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate4-Droidspaces-
 
       - name: 拉取公共预置 ccache 缓存
         env:
@@ -705,7 +710,7 @@ jobs:
           curl -sSL https://github.com/cctv18/Baseband-guard/raw/master/setup.sh | bash
           sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
 
-      - name: 开启 kexec（kCFI 修复）/ ZRAM_WRITEBACK
+      - name: 开启 kexec（kCFI 修复，可开关）/ ZRAM_WRITEBACK
         run: |
           set -euo pipefail
           cd kernel_workspace
@@ -716,15 +721,16 @@ jobs:
           # 也不启用 CGROUP_DEVICE：CGROUP_SUBSYS_COUNT 会进入 struct css_set，
           # 进而改变 struct task_struct 以及 1388 个 C17 导出符号的 CRC。
           cat >> "$f" <<'EOF'
-          CONFIG_KEXEC=y
-          CONFIG_KEXEC_FILE=y
           CONFIG_ZRAM_WRITEBACK=y
           EOF
+          if [ "${{ inputs.kexec_enable }}" = "true" ]; then
+            printf 'CONFIG_KEXEC=y\nCONFIG_KEXEC_FILE=y\n' >> "$f"
+          fi
           # 上游 kexec + kCFI 的 6.6 回移：指示 machine_kexec 间接调用 arm64_relocate_new_kernel
           # 时不走 kCFI 检查，否则 kexec -e 会在 "Bye!" 后 Oops。
           sed -i 's/^void machine_kexec(struct kimage \*kimage)$/void __nocfi machine_kexec(struct kimage *kimage)/' common/arch/arm64/kernel/machine_kexec.c
           grep -q '^void __nocfi machine_kexec(struct kimage \*kimage)$' common/arch/arm64/kernel/machine_kexec.c
-          echo "kexec / ZRAM_WRITEBACK 配置已追加；machine_kexec 已加 __nocfi"
+          echo "ZRAM_WRITEBACK / 可选 kexec 配置已追加；machine_kexec 已加 __nocfi"
 
       - name: 添加制作名称
         run: |
@@ -942,9 +948,14 @@ jobs:
           grep -qx 'CONFIG_ZSMALLOC=m' "$cfg" || { echo "::error::CONFIG_ZSMALLOC 不是 m"; exit 1; }
           if grep -qx 'CONFIG_ZRAM=y' "$cfg"; then echo "::error::generic zram 仍为内建"; exit 1; fi
           echo "检查 kexec / 调度器 ..."
-          for k in CONFIG_KEXEC CONFIG_KEXEC_FILE CONFIG_ZRAM_WRITEBACK CONFIG_KALLSYMS_ALL; do
+          for k in CONFIG_ZRAM_WRITEBACK CONFIG_KALLSYMS_ALL; do
             grep -qx "${k}=y" "$cfg" || { echo "::error::缺少 ${k}=y"; exit 1; }
           done
+          if [ "${{ inputs.kexec_enable }}" = "true" ]; then
+            for k in CONFIG_KEXEC CONFIG_KEXEC_FILE; do
+              grep -qx "${k}=y" "$cfg" || { echo "::error::缺少 ${k}=y"; exit 1; }
+            done
+          fi
           if grep -qx 'CONFIG_CGROUP_DEVICE=y' "$cfg"; then echo "::error::CGROUP_DEVICE 会改变 task_struct CRC，不能启用"; exit 1; fi
           grep -q '^void __nocfi machine_kexec(struct kimage \*kimage)$' arch/arm64/kernel/machine_kexec.c
           grep -qx 'CONFIG_BT=m' "$cfg" || { echo "::error::CONFIG_BT 不是原厂 m"; exit 1; }
@@ -959,7 +970,9 @@ jobs:
             if grep -qx 'CONFIG_HMBIRD_SCHED=y' "$cfg"; then echo "::error::关闭风驰但 CONFIG_HMBIRD_SCHED=y"; exit 1; fi
             grep -q 'ext_sched_class' out/System.map || { echo "::error::System.map 缺少 ext_sched_class"; exit 1; }
           fi
-          grep -q 'kexec' out/System.map || { echo "::error::System.map 缺少 kexec 符号"; exit 1; }
+          if [ "${{ inputs.kexec_enable }}" = "true" ]; then
+            grep -q 'kexec' out/System.map || { echo "::error::System.map 缺少 kexec 符号"; exit 1; }
+          fi
           echo "检查保留的全功能符号 ..."
           for s in adios_init start_rekernel bbr_register __lsm_baseband_guard nomount_init ntsync_init ip_set_init; do
             grep -q "$s" out/System.map || { echo "::error::System.map 缺少功能符号: $s"; exit 1; }
