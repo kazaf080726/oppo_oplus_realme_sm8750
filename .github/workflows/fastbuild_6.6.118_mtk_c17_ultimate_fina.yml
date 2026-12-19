@@ -14,7 +14,7 @@ env:
   FINASU_MANAGER_PACKAGE: 'me.yuki.fina'
   FINASU_MANAGER_SIZE: '0x02cc'
   FINASU_MANAGER_HASH: '2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458'
-  CCACHE_KEY: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate3
+  CCACHE_KEY: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate4
 
 on:
   workflow_dispatch:
@@ -705,7 +705,7 @@ jobs:
           curl -sSL https://github.com/cctv18/Baseband-guard/raw/master/setup.sh | bash
           sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
 
-      - name: 开启 kexec（kCFI 修复）/ CGROUP_DEVICE / ZRAM_WRITEBACK
+      - name: 开启 kexec（kCFI 修复）/ ZRAM_WRITEBACK
         run: |
           set -euo pipefail
           cd kernel_workspace
@@ -713,17 +713,18 @@ jobs:
           # NF_TABLES 会改变 struct net 布局并影响大量 C17 vendor 模块 CRC，暂不在本
           # GKI 6.6 基础树上启用（需要单独做 KABI patch）；BT 保持原厂 BT=m，
           # 不抢 vendor 蓝牙栈（hci_vhci 需要额外构建 hci_vhci.ko）。
+          # 也不启用 CGROUP_DEVICE：CGROUP_SUBSYS_COUNT 会进入 struct css_set，
+          # 进而改变 struct task_struct 以及 1388 个 C17 导出符号的 CRC。
           cat >> "$f" <<'EOF'
           CONFIG_KEXEC=y
           CONFIG_KEXEC_FILE=y
-          CONFIG_CGROUP_DEVICE=y
           CONFIG_ZRAM_WRITEBACK=y
           EOF
           # 上游 kexec + kCFI 的 6.6 回移：指示 machine_kexec 间接调用 arm64_relocate_new_kernel
           # 时不走 kCFI 检查，否则 kexec -e 会在 "Bye!" 后 Oops。
           sed -i 's/^void machine_kexec(struct kimage \*kimage)$/void __nocfi machine_kexec(struct kimage *kimage)/' common/arch/arm64/kernel/machine_kexec.c
           grep -q '^void __nocfi machine_kexec(struct kimage \*kimage)$' common/arch/arm64/kernel/machine_kexec.c
-          echo "kexec / CGROUP_DEVICE / ZRAM_WRITEBACK 配置已追加；machine_kexec 已加 __nocfi"
+          echo "kexec / ZRAM_WRITEBACK 配置已追加；machine_kexec 已加 __nocfi"
 
       - name: 添加制作名称
         run: |
@@ -940,10 +941,11 @@ jobs:
           grep -qx 'CONFIG_ZRAM=m' "$cfg" || { echo "::error::CONFIG_ZRAM 不是 m（会挤掉原厂 hybridswap）"; exit 1; }
           grep -qx 'CONFIG_ZSMALLOC=m' "$cfg" || { echo "::error::CONFIG_ZSMALLOC 不是 m"; exit 1; }
           if grep -qx 'CONFIG_ZRAM=y' "$cfg"; then echo "::error::generic zram 仍为内建"; exit 1; fi
-          echo "检查 kexec / CGROUP_DEVICE / 调度器 ..."
-          for k in CONFIG_KEXEC CONFIG_KEXEC_FILE CONFIG_CGROUP_DEVICE CONFIG_ZRAM_WRITEBACK CONFIG_KALLSYMS_ALL; do
+          echo "检查 kexec / 调度器 ..."
+          for k in CONFIG_KEXEC CONFIG_KEXEC_FILE CONFIG_ZRAM_WRITEBACK CONFIG_KALLSYMS_ALL; do
             grep -qx "${k}=y" "$cfg" || { echo "::error::缺少 ${k}=y"; exit 1; }
           done
+          if grep -qx 'CONFIG_CGROUP_DEVICE=y' "$cfg"; then echo "::error::CGROUP_DEVICE 会改变 task_struct CRC，不能启用"; exit 1; fi
           grep -q '^void __nocfi machine_kexec(struct kimage \*kimage)$' arch/arm64/kernel/machine_kexec.c
           grep -qx 'CONFIG_BT=m' "$cfg" || { echo "::error::CONFIG_BT 不是原厂 m"; exit 1; }
           if grep -qx 'CONFIG_KPM=y' "$cfg"; then echo "::error::KPN 不能与 CONFIG_KPM=y 共存"; exit 1; fi
@@ -964,7 +966,7 @@ jobs:
           done
           strings -a out/arch/arm64/boot/Image > /tmp/c17-all-img-strings-early.txt
           grep -q 'susfs is initialized' /tmp/c17-all-img-strings-early.txt || { echo "::error::Image 缺少 SUSFS 初始化标记"; exit 1; }
-          echo "  OK 全功能配置与符号落地：LZ4/zstd、LZ4KD crypto、风驰 HMBIRD、kexec（kCFI 修复）、CGROUP_DEVICE"
+          echo "  OK 全功能配置与符号落地：LZ4/zstd、LZ4KD crypto、风驰 HMBIRD、kexec（kCFI 修复）"
       - name: 校验 C17 ABI（全部 796 个 C17 vendor 模块的符号与 CRC）
         run: |
           set -euo pipefail
