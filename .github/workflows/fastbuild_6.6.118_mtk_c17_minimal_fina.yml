@@ -1,0 +1,842 @@
+name: (FinaSU内置测试模板) (天玑特供C17精简稳定版) 6.6.118 欧加真OKI内核快速构建
+
+env:
+  TZ: Asia/Shanghai
+  ANDROID_VERSION: 'android15'
+  KERNEL_VERSION: '6.6'
+  SUB_VERSION: '118_mtk_c17_minimal_fina'
+  KERNEL_NAME: 'android15-8-gb1422e39c313-abogki552867473-4k'
+  FINASU_REF: '2021267c6a532ebe46354cfeb6211baf15919d13'
+  FINASU_TAG: 'v2.0.6'
+  FINASU_APK: 'FinaSU_v2.0.6_33434-release.apk'
+  FINASU_VERSION: '33434'
+  FINASU_UAPI: '7'
+  FINASU_MANAGER_PACKAGE: 'me.yuki.fina'
+  FINASU_MANAGER_SIZE: '0x02cc'
+  FINASU_MANAGER_HASH: '2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458'
+  CCACHE_KEY: ccache-fina-ecsv4-mtk_6.6.118_c17_minimal1
+
+on:
+  workflow_dispatch:
+    inputs:
+      ksu_type:
+        description: '内核Root方案（本工作流为 FinaSU 内置测试模板，固定 fina）'
+        required: true
+        type: choice
+        default: 'fina'
+        options:
+          - 'fina'
+      hmbird_enable:
+        description: '是否启用风驰 HMBIRD（关闭则保留原版 sched_ext）'
+        required: true
+        type: boolean
+        default: 'true'
+      kexec_enable:
+        description: '是否启用 kexec（含 kCFI __nocfi 修复）；关闭可隔离 ABI'
+        required: true
+        type: boolean
+        default: 'true'
+      susfs_enable:
+        description: '是否开启susfs(用于增强隐藏环境挂载功能; 可能轻微增加耗电，上游更新导致不稳定时或不需要可关闭)'
+        required: true
+        type: boolean
+        default: 'true'
+      kpm_enable:
+        description: '是否开启 KPM（KPatchNext 独立实现；build-141 固定校验）'
+        required: true
+        type: boolean
+        default: 'true'
+      lz4_enable:
+        description: '是否安装 lz4 1.10.0+zstd 1.5.7 补丁'
+        required: true
+        type: boolean
+        default: 'true'
+      lz4kd_enable:
+        description: '是否启用 LZ4KD（zram 内置 + LZ4K/LZ4KD 压缩算法）'
+        required: true
+        type: boolean
+        default: 'true'
+      bbr_enable:
+        description: "是否启用bbr算法(优化上行数据,对手机日用无太大意义甚至可能负优化;false关闭,true仅加入算法,default启用算法并设为默认)"
+        required: true
+        type: choice
+        default: 'default'
+        options:
+          - 'false'
+          - 'true'
+          - 'default'
+      droidspaces_enable:
+        description: '是否启用Droidspaces容器支持(轻量化的完整Linux容器支持;false关闭,standard开启容器+ntsync支持,extend开启更多测试支持项)'
+        required: true
+        type: choice
+        default: 'extend'
+        options:
+          - 'false'
+          - 'standard'
+          - 'extend'
+      better_net:
+        description: '是否开启网络功能拓展配置(用于为ipset及需要iptables等高级网络功能内核支持的程序提供支持)'
+        required: true
+        type: boolean
+        default: 'true'
+      adios_enable:
+        description: '是否启用ADIOS IO调度器支持(提升IO读写性能)'
+        required: true
+        type: boolean
+        default: 'true'
+      rekernel_enable:
+        description: '是否启用Re-Kernel支持(与Freezer/NoActive等软件配合, 提升应用冻结能力)'
+        required: true
+        type: boolean
+        default: 'true'
+      baseband_guard:
+        description: '是否开启内核级基带保护(阻止一切对非用户分区的写入，有效防止格机)'
+        required: true
+        type: boolean
+        default: 'true'
+      ccache_update:
+        description: '更新ccache缓存(将本次编译生成的ccache缓存覆盖至仓库缓存，在更改编译配置、源码或需要刷新缓存时开启)'
+        required: true
+        type: boolean
+        default: 'false'
+      ccache_debug:
+        description: '是否上传 Ccache调试日志(用于调试, 无需要不必开启)'
+        required: true
+        type: boolean
+        default: 'false'
+      kernel_suffix:
+        description: '内核后缀(留空默认,开头别加连字符,勿加空格等影响指令运行的保留字符)'
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      ksuver: ${{ steps.ksu_version.outputs.ksuver }}
+      ak3name: ${{ steps.create_zip.outputs.ak3name }}
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: 安装环境依赖+初始化源码仓库及llvm-Clang18工具链
+        run: |
+          rm -rf kernel_workspace
+          mkdir kernel_workspace
+          cd kernel_workspace
+          echo "当前仓库：$GITHUB_REPOSITORY"
+          echo "当前分支：$GITHUB_REF_NAME"
+          
+          sudo apt-mark hold firefox &&
+          sudo apt-mark hold libc-bin &&
+          sudo apt purge man-db &&
+          sudo rm -rf /var/lib/man-db/auto-update &&
+          sudo apt update &&
+          sudo apt-get install -y --no-install-recommends binutils python-is-python3 libssl-dev libelf-dev &
+          #旧版完整指令：（由于经过验证大部分指令已内置于GitHub Action环境中，故进行精简）
+          #sudo apt-get install -y --no-install-recommends curl bison flex make binutils git perl gcc python3 python-is-python3 bc libssl-dev libelf-dev zip unzip ccache
+          
+          #使用最新版ccache-ECS（特化优化内核编译缓存，大幅提升二次不同配置编译速度）
+          wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/lib/ccache-x86-64 -O ccache &&
+          sudo cp -f ./ccache /usr/bin/ccache &&
+          sudo chmod +x /usr/bin/ccache &&
+          rm -f ./ccache &
+          
+          echo "正在克隆源码仓库..."
+          aria2c -s16 -x16 -k1M https://github.com/cctv18/android_kernel_oneplus_mt6991/archive/refs/heads/oneplus/mt6991_b_16.0.0_oneplus_ace5_ultra.zip -o common.zip && 
+          unzip -q common.zip && 
+          mv "android_kernel_oneplus_mt6991-oneplus-mt6991_b_16.0.0_oneplus_ace5_ultra" common &&
+          rm -rf common.zip &
+          
+          echo "正在克隆llvm-clang18工具链..." &&
+          mkdir -p clang18 &&
+          aria2c -s16 -x16 -k1M https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/clang-r510928.zip -o clang.zip &&
+          unzip -q clang.zip -d clang18 &&
+          rm -rf clang.zip &
+          
+          echo "正在克隆构建工具..." &&
+          aria2c -s16 -x16 -k1M https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/build-tools.zip -o build-tools.zip &&
+          unzip -q build-tools.zip &&
+          rm -rf build-tools.zip &
+          
+          wait
+          echo "所有源码及llvm-Clang18工具链初始化完成！"
+          echo "正在去除 ABI 保护 & 去除 dirty 后缀..."
+          rm common/android/abi_gki_protected_exports_* || true
+          for f in common/scripts/setlocalversion; do
+            sed -i 's/ -dirty//g' "$f"
+            sed -i '$i res=$(echo "$res" | sed '\''s/-dirty//g'\'')' "$f"
+          done
+
+      - name: 修改内核版本号为 6.6.118
+        run: |
+          cd kernel_workspace/common
+          echo "修改前："
+          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) = ' Makefile
+          if grep -q '^SUBLEVEL = 89$' Makefile; then
+            sed -i 's/^SUBLEVEL = 89$/SUBLEVEL = 118/' Makefile
+          else
+            echo "SUBLEVEL 不是 89，跳过改名（可能已经是 6.6.118）"
+          fi
+          echo "修改后："
+          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) = ' Makefile
+
+      - name: 配置ccache目录
+        run: |
+          # 全功能版使用独立缓存 key，但复用 C17 基础版的缓存目录名，便于首次构建预热 C17 基础 ccache；
+          # 构建完成后会另存为 C17 全功能自己的缓存，不会覆盖基础版缓存。
+          echo "CCACHE_DIR=$HOME/.ccache_${{ env.KERNEL_VERSION }}.118_mtk_c16_fina" >> $GITHUB_ENV
+          echo "CCACHE_MAXSIZE=3G" >> $GITHUB_ENV
+          echo "当前磁盘空间："
+          df -h
+          echo "当前构建内核版本：${{ env.KERNEL_VERSION }}.${{ env.SUB_VERSION }}"
+          if [[ "${{ github.event.inputs.droidspaces_enable }}" != "false" ]]; then
+            CCACHE_REAL_KEY=${{ env.CCACHE_KEY }}-Droidspaces
+          else
+            CCACHE_REAL_KEY=${{ env.CCACHE_KEY }}-none
+          fi
+          echo "CCACHE_REAL_KEY=$CCACHE_REAL_KEY" >> $GITHUB_ENV
+
+      - name: 载入当前版本内核的 ccache缓存
+        uses: actions/cache@v5
+        id: ccache-restore
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ env.CCACHE_REAL_KEY }}-${{ runner.os }}-${{ github.ref_name }}
+          restore-keys: |
+            ${{ env.CCACHE_REAL_KEY }}-${{ runner.os }}-
+            ${{ env.CCACHE_REAL_KEY }}-
+
+      - name: 首次构建预热（复用 C17 全功能版 ccache）
+        if: steps.ccache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate9-Droidspaces-${{ runner.os }}-${{ github.ref_name }}
+          restore-keys: |
+            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate8-Droidspaces-${{ runner.os }}-
+            ccache-fina-ecsv4-mtk_6.6.118_c17_ultimate8-Droidspaces-
+
+      - name: 拉取公共预置 ccache 缓存
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "检查本地缓存状态..."
+          if [ -d "${{ env.CCACHE_DIR }}" ] && [ "$(ls -A ${{ env.CCACHE_DIR }} 2>/dev/null)" ]; then
+            echo "检测到本地已成功载入 ccache 缓存，跳过公共 ccache 拉取！"
+            exit 0
+          fi
+          
+          echo "未命中缓存，尝试拉取最新公共 ccache ..."
+          mkdir -p ${{ env.CCACHE_DIR }}
+          if [[ "${{ github.event.inputs.droidspaces_enable }}" != "false" ]]; then
+            FILE_NAME="ccache-${{ env.KERNEL_VERSION }}.${{ env.SUB_VERSION }}-Droidspaces.tar.zst"
+          else
+            FILE_NAME="ccache-${{ env.KERNEL_VERSION }}.${{ env.SUB_VERSION }}.tar.zst"
+          fi
+          
+          if gh release download -p "$FILE_NAME" -R cctv18/public_ccache; then
+            echo "成功下载 $FILE_NAME，正在解压..."
+            tar -I zstd -xf "$FILE_NAME" -C ${{ env.CCACHE_DIR }}
+            echo "公共 ccache 恢复完成！"
+          else
+            echo "公共 ccache 中未找到对应的 ccache 文件，将进行全量全新编译..."
+          fi
+
+      - name: 清除旧 ccache 缓存
+        if: inputs.ccache_update
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "正在清除仓库中的旧 ccache 缓存..."
+          if gh cache delete ${{ env.CCACHE_REAL_KEY }}-${{ runner.os }}-${{ github.ref_name }} -R ${{ github.repository }}; then
+            echo "成功删除旧的 ccache 缓存！"
+          else
+            echo "旧缓存不存在或已被清理！"
+          fi
+      
+      - name: 初始化并配置ccache
+        run: |
+          # 设置ccache环境变量
+          export CCACHE_COMPILERCHECK="none"
+          export CCACHE_BASEDIR="${{ github.workspace }}"
+          export CCACHE_NOHASHDIR="true"
+          export CCACHE_NOHARDLINK="true"
+          export CCACHE_DIR="${{ env.CCACHE_DIR }}"
+          export CCACHE_MAXSIZE="${{ env.CCACHE_MAXSIZE }}"
+          
+          # 确保ccache目录存在
+          mkdir -p "$CCACHE_DIR"
+          
+          # 每次运行都重新配置缓存大小
+          echo "配置ccache缓存大小为: $CCACHE_MAXSIZE"
+          ccache -M "$CCACHE_MAXSIZE"
+          ccache -o compression=true
+          
+          # 显示初始缓存状态
+          echo "ccache初始状态:"
+          ccache -s
+          
+          # 如果缓存恢复命中，显示详细信息
+          if [ "${{ steps.ccache-restore.outputs.cache-hit }}" == 'true' ]; then
+            echo "ccache缓存命中详情:"
+            ccache -sv
+          fi
+
+      - name: 现场拉取并校验 FinaSU 2.0.6 管理器 APK（签名参数）
+        run: |
+          set -euo pipefail
+          APK="/tmp/${FINASU_APK}"
+          wget -q --tries=5 --waitretry=3 -O "$APK" "https://github.com/LyraVoid/FinaSU/releases/download/${FINASU_TAG}/${FINASU_APK}"
+          echo "现场 APK: ${FINASU_APK} size=$(stat -c%s "$APK") sha256=$(sha256sum "$APK" | awk '{print $1}')"
+          unzip -p "$APK" AndroidManifest.xml | strings -el > /tmp/fina-apk-manifest-strings.txt
+          grep -qx "$FINASU_TAG" /tmp/fina-apk-manifest-strings.txt || { echo "::error::APK AndroidManifest versionName 不是 $FINASU_TAG"; exit 1; }
+          grep -qx "$FINASU_MANAGER_PACKAGE" /tmp/fina-apk-manifest-strings.txt || { echo "::error::APK 包名不是 $FINASU_MANAGER_PACKAGE"; exit 1; }
+          python3 - "$APK" "$FINASU_MANAGER_SIZE" "$FINASU_MANAGER_HASH" <<'PY'
+          import hashlib, sys
+          apk, expected_size, expected_hash = sys.argv[1], int(sys.argv[2], 16), sys.argv[3]
+          data = open(apk, 'rb').read()
+          hit = None
+          i = 0
+          while True:
+              j = data.find(b'\x30\x82', i)
+              if j < 0:
+                  break
+              n = (data[j + 2] << 8) | data[j + 3]
+              for total in (n, 4 + n):
+                  if total == expected_size and j + total <= len(data):
+                      der = data[j:j + total]
+                      if hashlib.sha256(der).hexdigest() == expected_hash:
+                          hit = (j, total, expected_hash)
+              i = j + 2
+          if not hit:
+              raise SystemExit(f'APK signer cert 不符合 env: size=0x{expected_size:x} hash={expected_hash}')
+          print(f"现场 APK 证书核验 OK: size=0x{hit[1]:04x} sha256={hit[2]} offset={hit[0]}")
+          PY
+      - name: 配置 FinaSU 内置 KSU（Built-In，v2.0.6 / 2021267c）
+        run: |
+          cd kernel_workspace
+          echo "正在配置 FinaSU（内置 Built-In，pin 2021267c = v2.0.6）..."
+          FINASU_REF="${{ env.FINASU_REF }}"
+          if [ -d /root/kb/dl/fina/.git ] && [ ! -d FinaSU ]; then
+            cp -a /root/kb/dl/fina FinaSU
+          fi
+          if [ ! -d FinaSU ]; then
+            git clone https://github.com/LyraVoid/FinaSU.git FinaSU
+          fi
+          cd FinaSU
+          git checkout -q "$FINASU_REF"
+          test "$(git rev-parse HEAD)" = "$FINASU_REF" || { echo "::error::FinaSU checkout commit 不等于 FINASU_REF"; exit 1; }
+          test "$(git describe --tags --exact-match 2>/dev/null)" = "$FINASU_TAG" || { echo "::error::FinaSU checkout tag 不等于 $FINASU_TAG"; exit 1; }
+          LIVE_COUNT=$(git rev-list --count HEAD)
+          LIVE_VERSION=$((30000 + LIVE_COUNT))
+          test "$LIVE_VERSION" = "$FINASU_VERSION" || { echo "::error::FinaSU 实际 versionCode=$LIVE_VERSION 不等于 FINASU_VERSION=$FINASU_VERSION"; exit 1; }
+          LIVE_UAPI=$(sed -n 's/.*KERNEL_SU_UAPI_VERSION *= *\([0-9][0-9]*\).*/\1/p' uapi/supercall.h | head -n1)
+          test "$LIVE_UAPI" = "$FINASU_UAPI" || { echo "::error::FinaSU 实际 UAPI=$LIVE_UAPI 不等于 FINASU_UAPI=$FINASU_UAPI"; exit 1; }
+          echo "现场源码核验 OK: tag=$(git describe --tags --exact-match) commit=$(git rev-parse --short=8 HEAD) commits=$LIVE_COUNT version=$LIVE_VERSION uapi=$LIVE_UAPI"
+          echo "FinaSU HEAD: $(git rev-parse --short=8 HEAD)  commits=$(git rev-list --count HEAD)  tag=$(git describe --tags --abbrev=0 2>/dev/null || echo none)"
+          cd ..
+          bash FinaSU/kernel/setup.sh --dir "$PWD/FinaSU"
+          # setup.sh 用 sed 在每个 endmenu 前插入 source，drivers/Kconfig 有 4 个 endmenu；
+          # 只保留最后一处（Drivers 主菜单内），避免重复 source 同一份 Kconfig。
+          python3 - <<'PY'
+          p='common/drivers/Kconfig'
+          lines=open(p).read().splitlines(True)
+          idx=[i for i,l in enumerate(lines) if 'source "drivers/kernelsu/Kconfig"' in l]
+          if len(idx) > 1:
+              keep=idx[-1]
+              lines=[l for i,l in enumerate(lines) if i not in idx or i==keep]
+              open(p,'w').writelines(lines)
+          print('drivers/Kconfig kernelsu source lines:', len([l for l in open(p) if 'drivers/kernelsu/Kconfig' in l]))
+          PY
+          f=./common/arch/arm64/configs/gki_defconfig
+          for k in CONFIG_KSU CONFIG_KPROBES CONFIG_KALLSYMS CONFIG_KALLSYMS_ALL CONFIG_EXT4_FS CONFIG_HEADERS_INSTALL CONFIG_THREAD_INFO_IN_TASK CONFIG_KSU_HOOK_TRACEPOINT CONFIG_KSU_HOOK_SUSFS_INLINE; do
+            sed -i "/^$k=/d; /^# $k is not set/d" "$f"
+          done
+          cat >> "$f" <<'EOF'
+          CONFIG_KSU=y
+          CONFIG_KPROBES=y
+          CONFIG_KALLSYMS=y
+          CONFIG_KALLSYMS_ALL=y
+          CONFIG_EXT4_FS=y
+          CONFIG_HEADERS_INSTALL=y
+          CONFIG_THREAD_INFO_IN_TASK=y
+          CONFIG_KSU_HOOK_TRACEPOINT=y
+          EOF
+          echo "KSUVER=${{ env.FINASU_VERSION }}-${{ env.FINASU_UAPI }}" >> $GITHUB_ENV
+          echo "ksuver=${{ env.FINASU_VERSION }}-${{ env.FINASU_UAPI }}" >> $GITHUB_OUTPUT
+          echo "FINASU_COMMIT=$(git -C FinaSU rev-parse --short=8 HEAD)" >> $GITHUB_ENV
+          grep -nE '^CONFIG_(KSU|KPROBES|KALLSYMS|KALLSYMS_ALL|EXT4_FS|HEADERS_INSTALL|THREAD_INFO_IN_TASK|KSU_HOOK_TRACEPOINT)=' "$f"
+
+
+
+
+      - name: 启用 Seccomp 过滤模式
+        run: |
+          cd kernel_workspace
+          f=./common/arch/arm64/configs/gki_defconfig
+          sed -i '/^CONFIG_SECCOMP=/d; /^# CONFIG_SECCOMP is not set/d' "$f"
+          sed -i '/^CONFIG_SECCOMP_FILTER=/d; /^# CONFIG_SECCOMP_FILTER is not set/d' "$f"
+          echo "CONFIG_SECCOMP=y" >> "$f"
+          echo "CONFIG_SECCOMP_FILTER=y" >> "$f"
+          grep -nE '^CONFIG_SECCOMP(_FILTER)?=' "$f"
+
+      - name: 应用 SUSFS 内核补丁（FinaSU 契约，上游 v2.4.0 / 0834560）
+        if: inputs.susfs_enable
+        run: |
+          cd kernel_workspace
+          echo "正在应用上游 SUSFS v2.4.0 内核侧补丁（FinaSU 契约，commit 0834560）..."
+          if [ -d /root/kb/dl/susfs4ksu/.git ] && [ ! -d susfs4ksu ]; then
+            cp -a /root/kb/dl/susfs4ksu susfs4ksu
+          fi
+          if [ ! -d susfs4ksu ]; then
+            git clone https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu
+          fi
+          ( cd susfs4ksu && git checkout -q 08345608b542614237f86a4fa351c5b29af25071 )
+          echo "SUSFS upstream: $(git -C susfs4ksu rev-parse --short=10 HEAD)"
+          cp ./susfs4ksu/kernel_patches/50_add_susfs_in_gki-android15-6.6.patch ./common/
+          cp ./susfs4ksu/kernel_patches/fs/* ./common/fs/
+          cp ./susfs4ksu/kernel_patches/include/linux/* ./common/include/linux/
+          cd ./common
+          patch -p1 -F 3 < 50_add_susfs_in_gki-android15-6.6.patch || true
+          echo "SUSFS 内核侧补丁应用完成（驱动侧补丁不套用：FinaSU 已内置）"
+          cd ..
+
+      - name: 添加 SUSFS 配置项（FinaSU Kconfig 选项）
+        if: inputs.susfs_enable
+        run: |
+          cd kernel_workspace
+          f=./common/arch/arm64/configs/gki_defconfig
+          for k in CONFIG_KSU_SUSFS CONFIG_KSU_SUSFS_SUS_PATH CONFIG_KSU_SUSFS_SUS_MOUNT CONFIG_KSU_SUSFS_SUS_KSTAT CONFIG_KSU_SUSFS_SPOOF_UNAME CONFIG_KSU_SUSFS_ENABLE_LOG CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG CONFIG_KSU_SUSFS_OPEN_REDIRECT CONFIG_KSU_SUSFS_SUS_MAP CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER; do
+            sed -i "/^$k=/d; /^# $k is not set/d" "$f"
+          done
+          cat >> "$f" <<'EOF'
+          CONFIG_KSU_SUSFS=y
+          CONFIG_KSU_SUSFS_SUS_PATH=y
+          CONFIG_KSU_SUSFS_SUS_MOUNT=y
+          CONFIG_KSU_SUSFS_SUS_KSTAT=y
+          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+          CONFIG_KSU_SUSFS_ENABLE_LOG=y
+          CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+          CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+          CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+          CONFIG_KSU_SUSFS_SUS_MAP=y
+          CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
+          EOF
+          grep -nE '^CONFIG_KSU_SUSFS' "$f"
+          
+      - name: 添加 KSU & 其他配置项（FinaSU）
+        run: |
+          cd kernel_workspace
+          f=./common/arch/arm64/configs/gki_defconfig
+          if [[ "${{ github.event.inputs.susfs_enable }}" == "false" ]]; then
+            echo "CONFIG_KSU_SUSFS=n" >> "$f"
+          fi
+          for k in CONFIG_TMPFS_XATTR CONFIG_TMPFS_POSIX_ACL CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE CONFIG_HEADERS_INSTALL; do
+            sed -i "/^$k=/d; /^# $k is not set/d" "$f"
+          done
+          cat >> "$f" <<'EOF'
+          CONFIG_TMPFS_XATTR=y
+          CONFIG_TMPFS_POSIX_ACL=y
+          CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y
+          CONFIG_HEADERS_INSTALL=y
+          EOF
+          #禁用 defconfig 检查
+          sed -i 's/check_defconfig//' ./common/build.config.gki
+          # 应用 CVE_2026_43499 修复补丁
+          cd common
+          wget -q https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/cve-2026-43499-rtmutex-6.6.patch -O cve-2026-43499-rtmutex-6.6.patch
+          patch -p1 -F 3 < cve-2026-43499-rtmutex-6.6.patch
+          
+      - name: 添加制作名称
+        run: |
+          cd kernel_workspace
+          echo "替换内核版本后缀..."
+          if [[ -n "${{ github.event.inputs.kernel_suffix }}" ]]; then
+            echo "当前内核版本后缀：${{ github.event.inputs.kernel_suffix }}"
+            for f in ./common/scripts/setlocalversion; do
+              sed -i "\$s|echo \"\\\$res\"|echo \"-${{ github.event.inputs.kernel_suffix }}\"|" "$f"
+            done
+            sudo sed -i 's/-4k/-${{ github.event.inputs.KERNEL_SUFFIX }}/g' ./common/arch/arm64/configs/gki_defconfig
+          else
+            echo "当前内核版本后缀：${{ env.KERNEL_NAME }}"
+            for f in ./common/scripts/setlocalversion; do
+              sed -i "\$s|echo \"\\\$res\"|echo \"-${{ env.KERNEL_NAME }}\"|" "$f"
+            done
+            sudo sed -i 's/-4k/-${{ env.KERNEL_NAME }}/g' ./common/arch/arm64/configs/gki_defconfig
+          fi
+          sed -i 's/${scm_version}//' ./common/scripts/setlocalversion
+          echo "CONFIG_LOCALVERSION_AUTO=n" >> ./common/arch/arm64/configs/gki_defconfig
+           
+
+      - name: 清理补丁 rejects（本地验证过的等价修复）
+        run: |
+          cd kernel_workspace
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/lib/fix-rejects.sh" -o /tmp/fix-rejects.sh
+          bash /tmp/fix-rejects.sh "$PWD" /tmp/resolved-rejects.txt || true
+          cat /tmp/resolved-rejects.txt 2>/dev/null || true
+      - name: 应用 C17 兼容补丁（补齐 C17 vendor 模块所需的缺失符号）
+        run: |
+          set -euo pipefail
+          cd kernel_workspace
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/lib/apply_c17_compat.py" -o /tmp/apply_c17_compat.py
+          python3 /tmp/apply_c17_compat.py "$PWD/common"
+      - name: 集成 NoMount（FinaSU 内置 v2.3.1，内建 fs/nomount）
+        run: |
+          cd kernel_workspace
+          echo "正在集成 FinaSU 自带的 NoMount（vendored v2.3.1，CONFIG_NOMOUNT=y 内建）..."
+          src=FinaSU/userspace/nomount/kernel/src
+          [ -f "$src/nomount.c" ] || { echo "::error::FinaSU NoMount 源码缺失"; exit 1; }
+          mkdir -p common/fs/nomount
+          cp -a "$src/Kconfig" "$src/Makefile" "$src/nomount.c" "$src/nomount.h" common/fs/nomount/
+          python3 - <<'PY'
+          kc='common/fs/Kconfig'
+          s=open(kc).read()
+          if 'fs/nomount/Kconfig' not in s:
+              idx=s.rfind('endmenu')
+              s=s[:idx]+'source "fs/nomount/Kconfig"\n'+s[idx:]
+              open(kc,'w').write(s)
+          mk='common/fs/Makefile'
+          s=open(mk).read()
+          if 'nomount/' not in s:
+              s=s.rstrip('\n')+'\nobj-$(CONFIG_NOMOUNT) += nomount/\n'
+              open(mk,'w').write(s)
+          print('nomount hooks:', 'fs/nomount/Kconfig' in open(kc).read(), 'nomount/' in open(mk).read())
+          PY
+          f=./common/arch/arm64/configs/gki_defconfig
+          for k in CONFIG_NOMOUNT CONFIG_KEYS; do sed -i "/^$k=/d; /^# $k is not set/d" "$f"; done
+          cat >> "$f" <<'EOF'
+          CONFIG_NOMOUNT=y
+          CONFIG_KEYS=y
+          EOF
+          grep -nE '^CONFIG_(NOMOUNT|KEYS)=' "$f"
+      - name: 构建内核
+        run: |
+          WORKDIR="$(pwd)"
+          export PATH="/usr/lib/ccache:$PATH"
+          export PATH="$WORKDIR/kernel_workspace/clang18/bin:$PATH"
+          export PATH="$WORKDIR/kernel_workspace/build-tools/bin:$PATH"
+          CLANG_DIR="$WORKDIR/kernel_workspace/clang18/bin"
+          CLANG_VERSION="$($CLANG_DIR/clang --version | head -n 1)"
+          LLD_VERSION="$($CLANG_DIR/ld.lld --version | head -n 1)"
+          echo "编译器信息:"
+          echo "Clang版本: $CLANG_VERSION"
+          echo "LLD版本: $LLD_VERSION"
+          pahole_version=$(pahole --version 2>/dev/null | head -n1); [ -z "$pahole_version" ] && echo "pahole版本：未安装" || echo "pahole版本：$pahole_version"
+          
+          export CCACHE_LOGFILE="${{ github.workspace }}/kernel_workspace/ccache.log"
+          export CCACHE_COMPILERCHECK="none"
+          export CCACHE_BASEDIR="${{ github.workspace }}"
+          export CCACHE_NOHASHDIR="true"
+          export CCACHE_NOHARDLINK="true"
+          export CCACHE_DIR="${{ env.CCACHE_DIR }}"
+          export CCACHE_MAXSIZE="3G"
+          export CCACHE_IS_KERNEL_COMPILING="true"
+          echo "sloppiness = file_stat_matches,include_file_ctime,include_file_mtime,pch_defines,file_macro,time_macros" >> "$CCACHE_DIR/ccache.conf"
+          
+          cd kernel_workspace/common
+          wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/lib/libfakestat.so
+          wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/lib/libfaketimeMT.so
+          chmod 777 ./*.so
+          export FAKESTAT="2025-05-25 12:00:00"
+          export FAKETIME="@2025-05-25 13:00:00"
+          echo "FAKESTAT=$FAKESTAT" >> $GITHUB_ENV
+          echo "FAKETIME=$FAKETIME" >> $GITHUB_ENV
+          SO_DIR=$(pwd)
+          export PRELOAD_LIBS="$SO_DIR/libfakestat.so $SO_DIR/libfaketimeMT.so"
+          #创建 CC (编译器) 包装器
+          echo '#!/bin/bash' > cc-wrapper
+          echo 'export LD_PRELOAD="'$PRELOAD_LIBS'"' >> cc-wrapper
+          echo 'export FAKESTAT="'$FAKESTAT'"' >> cc-wrapper
+          echo 'export FAKETIME="'$FAKETIME'"' >> cc-wrapper
+          echo 'ccache clang "$@"' >> cc-wrapper
+          #创建 LD (链接器) 包装器
+          echo '#!/bin/bash' > ld-wrapper
+          echo 'export LD_PRELOAD="'$PRELOAD_LIBS'"' >> ld-wrapper
+          echo 'export FAKESTAT="'$FAKESTAT'"' >> ld-wrapper
+          echo 'export FAKETIME="'$FAKETIME'"' >> ld-wrapper
+          echo 'ld.lld "$@"' >> ld-wrapper
+          
+          # 测试时间劫持测试是否正常工作
+          echo "--- [Wrapper Test] 正在创建通用的时间劫持测试脚本 ---"
+          echo '#!/bin/bash' > test-wrapper.sh
+          echo 'export LD_PRELOAD="'$PRELOAD_LIBS'"' >> test-wrapper.sh
+          echo 'export FAKESTAT="'$FAKESTAT'"' >> test-wrapper.sh
+          echo 'export FAKETIME="'$FAKETIME'"' >> test-wrapper.sh
+          echo 'echo ">>> Wrapper 内部环境检查完毕."' >> test-wrapper.sh
+          echo 'exec "$@"' >> test-wrapper.sh # 执行所有传入的参数
+          chmod +x test-wrapper.sh
+          echo "--- [Wrapper Test] 正在测试 (date) 命令 ---"
+          ./test-wrapper.sh date
+          echo "--- [Wrapper Test] 正在测试 (stat) 命令 ---"
+          ./test-wrapper.sh stat ./Makefile
+          echo "--- [Wrapper Test] 测试完毕 ---"
+          chmod +x cc-wrapper ld-wrapper
+          echo "--- 编译前环境时间: $(LD_PRELOAD=$PRELOAD_LIBS date) ---"
+          echo "--- 编译前环境文件时间戳: ---"
+          LD_PRELOAD=$PRELOAD_LIBS stat ./Makefile
+          
+          #在构建内核的同时清除不必要的.NET, Android NDK, Haskell, CodeQL运行库，清理空间且不阻塞后续步骤运行
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /opt/hostedtoolcache/CodeQL &
+          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" LD="ld.lld" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error gki_defconfig &&
+          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error KCFLAGS+=-Wno-unused-command-line-argument KSU_REQUIRE_PREINIT=1 KSU_EXPECTED_SIZE=${{ env.FINASU_MANAGER_SIZE }} KSU_EXPECTED_HASH=${{ env.FINASU_MANAGER_HASH }} KSU_MANAGER_PACKAGE=${{ env.FINASU_MANAGER_PACKAGE }} Image
+          
+          # 编译后时间劫持二次校验
+          echo "--- 编译后环境时间: $(LD_PRELOAD=$PRELOAD_LIBS date) ---"
+          echo "--- 编译后环境文件时间戳: ---"
+          LD_PRELOAD=$PRELOAD_LIBS stat ./Makefile
+          echo "内核编译完成！"
+          echo "ccache状态："
+          ccache -s
+          echo "编译后空间:"
+          df -h
+
+      - name: 上传本次构建诊断元数据（.config / System.map / symvers）
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: c17-ultimate-build-meta
+          include-hidden-files: true
+          path: |
+            kernel_workspace/common/out/.config
+            kernel_workspace/common/out/System.map
+            kernel_workspace/common/out/vmlinux.symvers
+
+      - name: 校验 FinaSU 必需配置
+        run: |
+          set -euo pipefail
+          cd kernel_workspace/common
+          cfg=out/.config
+          for k in CONFIG_KSU CONFIG_KPROBES CONFIG_KALLSYMS_ALL CONFIG_EXT4_FS CONFIG_HEADERS_INSTALL; do
+            if ! grep -qx "${k}=y" "$cfg"; then echo "::error::缺少 ${k}=y"; exit 1; fi
+            echo "  OK ${k}=y"
+          done
+          if [ "${{ github.event.inputs.susfs_enable }}" = "true" ]; then
+            for k in CONFIG_KSU_SUSFS CONFIG_THREAD_INFO_IN_TASK CONFIG_KSU_SUSFS_SUS_MAP CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER; do
+              if ! grep -qx "${k}=y" "$cfg"; then echo "::error::缺少 ${k}=y"; exit 1; fi
+              echo "  OK ${k}=y"
+            done
+          fi
+          echo "FinaSU 必需配置校验通过"
+
+      - name: 校验 C17 ABI（全部 796 个 C17 vendor 模块的符号与 CRC）
+        run: |
+          set -euo pipefail
+          cd kernel_workspace/common
+          echo "检查 C17 新增导出是否进入 System.map / Module.symvers ..."
+          grep -q '__tracepoint_android_vh_page_cache_ra_order_bypass' out/System.map
+          grep -q '__tracepoint_android_vh_mm_get_zone_mark' out/System.map
+          grep -q 'cgroup_add_dfl_cftypes' out/System.map
+          SYMVERS=""
+          if [ -s out/Module.symvers ]; then SYMVERS=out/Module.symvers; elif [ -s out/vmlinux.symvers ]; then SYMVERS=out/vmlinux.symvers; fi
+          if [ -z "$SYMVERS" ]; then echo "::error::找不到 out/Module.symvers 或 out/vmlinux.symvers"; exit 1; fi
+          echo "使用 $SYMVERS 做 CRC 校验"
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/lib/c17_module_crc_manifest.json" -o /tmp/c17_module_crc_manifest.json
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/lib/verify_c17_abi.py" -o /tmp/verify_c17_abi.py
+          python3 /tmp/verify_c17_abi.py "$SYMVERS" /tmp/c17_module_crc_manifest.json
+      - name: 保存新的 ccache 缓存
+        if: always() && (inputs.ccache_update || steps.ccache-restore.outputs.cache-hit != 'true')
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ env.CCACHE_REAL_KEY }}-${{ runner.os }}-${{ github.ref_name }}
+         
+          
+
+      - name: FinaSU 内建产物校验（Image 标记/签名/版本）
+        run: |
+          cd kernel_workspace
+          img=common/out/arch/arm64/boot/Image
+          [ -f "$img" ] || { echo "::error::Image 不存在"; exit 1; }
+          strings -a "$img" > /tmp/fina-img-strings.txt
+          grep -q "me.yuki.fina" /tmp/fina-img-strings.txt || { echo "::error::Image 缺少管理器包名 me.yuki.fina"; exit 1; }
+          grep -q "${{ env.FINASU_MANAGER_HASH }}" /tmp/fina-img-strings.txt || { echo "::error::Image 缺少管理器证书 hash"; exit 1; }
+          grep -q "v2.0.6-2021267c" /tmp/fina-img-strings.txt || { echo "::error::Image 缺少 FinaSU 版本串 v2.0.6-2021267c"; exit 1; }
+          echo "  OK 管理器包名 / 证书 hash / 版本串 均在 Image 中"
+          grep -qx 'CONFIG_NOMOUNT=y' common/out/.config || { echo "::error::NoMount 未内建（CONFIG_NOMOUNT!=y）"; exit 1; }
+          grep -q 'nomount_init' common/out/System.map || { echo "::error::System.map 缺少 nomount_init"; exit 1; }
+          [ -f common/fs/nomount/nomount.c ] || { echo "::error::fs/nomount/nomount.c 缺失"; exit 1; }
+          echo "  OK NoMount 内核内建（CONFIG_NOMOUNT=y / nomount_init / fs/nomount）"
+          echo "FinaSU Image 标记校验通过"
+      - name: 预嵌 KPatch-Next build-141 kpimg 到 Image（KPN 内置）
+        if: inputs.kpm_enable
+        run: |
+          set -euo pipefail
+          cd kernel_workspace/common
+          mkdir -p /tmp/kpn-ci
+          cp out/arch/arm64/boot/Image out/arch/arm64/boot/Image.pre-kpn
+          # 固定提交的 x86_64 kptools（version d05），与 kpn.zip build-141 的 kpimg 配套。
+          curl -fsSL "https://raw.githubusercontent.com/Numbersf/Action-Build/7edadc1d4fcd930f11f4555947588644159ff69c/patches/kpn/kptools-linux" -o /tmp/kpn-ci/kptools-linux
+          echo "cf1bbce43119ebf19eb1921ea5e0ed45fb5b143b19ab4b001eecc94b28b0fef7  /tmp/kpn-ci/kptools-linux" | sha256sum -c -
+          chmod +x /tmp/kpn-ci/kptools-linux
+          curl -fsSL "https://github.com/cctv18/KPatch-Next/releases/download/build-141/kpn.zip" -o /tmp/kpn-ci/kpn.zip
+          echo "5ab7baab6035880ada81601a3ee87d3d9feb9ea11bd348096bfe6294f0ee5eac  /tmp/kpn-ci/kpn.zip" | sha256sum -c -
+          unzip -p /tmp/kpn-ci/kpn.zip bin/kpimg > /tmp/kpn-ci/kpimg
+          echo "943ce69cb00ed7aaff988da9a3fdda89004ba813b2c30aa4a843c642542d4cde  /tmp/kpn-ci/kpimg" | sha256sum -c -
+          /tmp/kpn-ci/kptools-linux -v -k /tmp/kpn-ci/kpimg | tee /tmp/kpn-ci/version.txt
+          grep -qx 'd05' /tmp/kpn-ci/version.txt || { echo "::error::kptools/kpimg 版本不是 d05"; exit 1; }
+          /tmp/kpn-ci/kptools-linux -p -i out/arch/arm64/boot/Image.pre-kpn -k /tmp/kpn-ci/kpimg -o /tmp/kpn-ci/Image.kpn 2>&1 | tee /tmp/kpn-ci/patch.log
+          grep -q 'patch done' /tmp/kpn-ci/patch.log || { echo "::error::KPN patch 失败"; exit 1; }
+          /tmp/kpn-ci/kptools-linux -i /tmp/kpn-ci/Image.kpn -l | tee /tmp/kpn-ci/list.txt
+          grep -qx 'patched=true' /tmp/kpn-ci/list.txt || { echo "::error::预嵌后 Image 不是 patched=true"; exit 1; }
+          grep -qx 'version=0xd05' /tmp/kpn-ci/list.txt || { echo "::error::预嵌 Image 的 kpimg 版本不是 0xd05"; exit 1; }
+          cp /tmp/kpn-ci/Image.kpn out/arch/arm64/boot/Image
+          strings -a out/arch/arm64/boot/Image > /tmp/kpn-ci/img-strings.txt
+          grep -q 'me.yuki.fina' /tmp/kpn-ci/img-strings.txt || { echo "::error::预嵌后 Image 丢失 FinaSU 标记"; exit 1; }
+          grep -q 'susfs is initialized' /tmp/kpn-ci/img-strings.txt || { echo "::error::预嵌后 Image 丢失 SUSFS 标记"; exit 1; }
+          sha256sum out/arch/arm64/boot/Image.pre-kpn out/arch/arm64/boot/Image | tee /tmp/kpn-ci/sha256.txt
+          echo "  OK KPN 已预嵌进 Image（kptools d05 + kpimg build-141 0xd05）；AK3 仍安装 kpn.zip 模块"
+      - name: 克隆 AnyKernel3 并打包（FinaSU）
+        id: create_zip
+        run: |
+          set -euo pipefail
+          cd kernel_workspace
+          git clone https://github.com/cctv18/AnyKernel3 --depth=1
+          rm -rf ./AnyKernel3/.git
+          cd AnyKernel3
+          cp ../common/out/arch/arm64/boot/Image ./Image
+          if [[ ! -f ./Image ]]; then
+            echo "未找到内核镜像文件，构建可能出错"
+            exit 1
+          fi
+          KSU_TYPENAME="FinaSU"
+          if [[ ${{ github.event.inputs.kpm_enable }} == 'true' ]]; then
+            curl -fsSL "https://github.com/cctv18/KPatch-Next/releases/download/build-141/kpn.zip" -o kpn.zip
+            echo "5ab7baab6035880ada81601a3ee87d3d9feb9ea11bd348096bfe6294f0ee5eac  kpn.zip" | sha256sum -c -
+            echo "KPN pinned: KPatch-Next build-141"
+          fi
+          if [[ -n "${{ github.event.inputs.kernel_suffix }}" ]]; then
+            AK3_NAME=AnyKernel3_${KSU_TYPENAME}_${{ env.KSUVER }}_${{ env.KERNEL_VERSION }}_${{ github.event.inputs.kernel_suffix }}.zip
+          else
+            AK3_NAME=AnyKernel3_${KSU_TYPENAME}_${{ env.KSUVER }}_${{ env.KERNEL_VERSION }}_${{ env.KERNEL_NAME }}.zip
+          fi
+          zip -r ../$AK3_NAME ./*
+          echo "ak3name=$AK3_NAME" >> $GITHUB_OUTPUT
+          FULL_VERSION=${{ env.KERNEL_VERSION }}.${{ env.SUB_VERSION }}-${{ env.KERNEL_NAME }}
+          TIME_NOW="$(TZ='Asia/Shanghai' date +'%Y-%m-%d %H:%M:%S')"
+          echo "Author: $GITHUB_ACTOR" > ./ak3.log
+          echo "Repo: $GITHUB_REPOSITORY" >> ./ak3.log
+          echo "Branch: $GITHUB_REF_NAME" >> ./ak3.log
+          echo "Run ID: $GITHUB_RUN_ID" >> ./ak3.log
+          echo "Commit: $GITHUB_SHA" >> ./ak3.log
+          echo "Time: $TIME_NOW" >> ./ak3.log
+          echo "Kernel Ver: $FULL_VERSION" >> ./ak3.log
+          echo "KSU Branch: ${KSU_TYPENAME}" >> ./ak3.log
+          echo "KSU Ver: ${KSUVER}" >> ./ak3.log
+          echo "KSU Mode: Built-In (CONFIG_KSU=y, FinaSU v2.0.6 / 2021267c)" >> ./ak3.log
+          echo "FinaSU Manager: ${{ env.FINASU_MANAGER_PACKAGE }}" >> ./ak3.log
+          echo "FinaSU Manager Cert: size=${{ env.FINASU_MANAGER_SIZE }} hash=${{ env.FINASU_MANAGER_HASH }}" >> ./ak3.log
+          echo "susfs: ${{ github.event.inputs.susfs_enable }} (Tracepoint + upstream v2.4.0 kernel patch, driver built-in)" >> ./ak3.log
+          echo "KPM: ${{ github.event.inputs.kpm_enable }}" >> ./ak3.log
+          echo "KPN plugin: build-141 sha256=5ab7baab6035880ada81601a3ee87d3d9feb9ea11bd348096bfe6294f0ee5eac" >> ./ak3.log
+          if [[ "${{ github.event.inputs.kpm_enable }}" == "true" ]]; then
+            echo "KPN pre-embedded: Image patched by kptools d05 + kpimg build-141 (0xd05); kpn.zip module still installed by AK3" >> ./ak3.log
+          fi
+          echo "Minimal: true (FinaSU + SUSFS + KPatchNext + C17 compat + NoMount only)" >> ./ak3.log
+          echo "Isolation: FinaSU test template (Nova/SukiSU workflows untouched)" >> ./ak3.log
+          zip -z ../$AK3_NAME < ./ak3.log
+
+      - name: 上传全功能校验元数据（.config / System.map / vmlinux.symvers）
+        uses: actions/upload-artifact@v7
+        with:
+          name: c17-all-build-meta
+          path: |
+            kernel_workspace/common/out/.config
+            kernel_workspace/common/out/System.map
+            kernel_workspace/common/out/vmlinux.symvers
+
+      - name: 上传 Ccache 调试日志
+        if: always() && inputs.ccache_debug
+        uses: actions/upload-artifact@v7
+        with:
+          name: ccache-debug-log
+          path: ${{ github.workspace }}/kernel_workspace/ccache.log
+          archive: true
+
+      - name: 上传 ZIP 工件
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ github.workspace }}/kernel_workspace/AnyKernel*.zip
+          archive: false
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+      actions: read
+      
+    steps:
+      - name: 下载 ZIP 工件
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.ak3name }}
+          path: ./release_zips
+          skip-decompress: true
+
+      - name: 设置环境变量
+        run: |
+          CLEAN_SUB_VERSION="${{ env.SUB_VERSION }}"
+          CLEAN_SUB_VERSION="${CLEAN_SUB_VERSION%_mtk}"
+          if [[ -n "${{ github.event.inputs.kernel_suffix }}" ]]; then
+            FULL_VERSION=${{ env.KERNEL_VERSION }}.${CLEAN_SUB_VERSION}-${{ github.event.inputs.kernel_suffix }}
+            echo "FULL_VERSION=$FULL_VERSION" >> $GITHUB_ENV
+            export FULL_VERSION=$FULL_VERSION
+          else
+            FULL_VERSION=${{ env.KERNEL_VERSION }}.${CLEAN_SUB_VERSION}-${{ env.KERNEL_NAME }}
+            echo "FULL_VERSION=$FULL_VERSION" >> $GITHUB_ENV
+            export FULL_VERSION=$FULL_VERSION
+          fi
+          TIME="$(TZ='Asia/Shanghai' date +'%y%m%d%H%M%S')"
+          TIME_FORM="$(TZ='Asia/Shanghai' date +'%Y-%m-%d %H:%M:%S')"
+          echo "TIME=$TIME" >> $GITHUB_ENV
+          echo "TIME_FORM=$TIME_FORM" >> $GITHUB_ENV
+          TAG_HEAD="FinaSU-OPPO-OPlus-Realme-build"
+          echo "TAG_HEAD=$TAG_HEAD" >> $GITHUB_ENV
+          if [[ ${{ github.event.inputs.ksu_type }} == "fina" ]]; then
+            KSU_TYPENAME="FinaSU Built-In"
+          elif [[ ${{ github.event.inputs.ksu_type }} == "sukisu" ]]; then
+            KSU_TYPENAME="SukiSU Nova"
+          elif [[ ${{ github.event.inputs.ksu_type }} == "bakasu" ]]; then
+            KSU_TYPENAME="BakaSU"
+          elif [[ ${{ github.event.inputs.ksu_type }} == "ksunext" ]]; then
+            KSU_TYPENAME="KernelSU Next"
+          elif [[ ${{ github.event.inputs.ksu_type }} == "ksu" ]]; then
+            KSU_TYPENAME="KSU"
+          else
+            KSU_TYPENAME="无内置KSU"
+          fi
+          echo "KSU_TYPENAME=$KSU_TYPENAME" >> $GITHUB_ENV
+         
+      - name: 创建发布
+        id: create_release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat << 'EOF' > release_notes.md
+          ### 📱 欧加真 ${{ env.KSU_TYPENAME }} MT6991 通用内核 | C17 精简稳定版
+          - 内核版本号: ${{ env.FULL_VERSION }}
+          - 编译时间: ${{ env.TIME_FORM }}
+          - 机型：欧加真天玑9400+通用 FinaSU 内置 C17 精简稳定版
+          - 保留内容：FinaSU root（v2.0.6 / 2021267c）、SUSFS、KPatch-Next（KPN 预嵌 Image + kpn.zip）、C17 vendor 兼容补丁、NoMount
+          - 已移除/关闭：HMBIRD 风驰、kexec、NF_TABLES、CGROUP_DEVICE、BT VHCI、LZ4KD/LZ4 1.10/zstd 升级、ADIOS、Re-Kernel、Droidspaces、better_net、baseband_guard、BBR 默认
+          - 调频/调度保持原厂：CPU governor = sugov_ext；zram 默认 = lz4；IO 调度器 = 原厂默认
+          - FinaSU管理器下载：[FinaSU Releases](https://github.com/LyraVoid/FinaSU/releases)（本模板内置 FinaSU v2.0.6 证书 size=0x02cc，请使用 FinaSU_v2.0.6_33434-release.apk）
+
+          ### 📋 安装方法
+          1. 请先备份 boot 等关键启动分区；通过 KernelFlasher / FinaSU 管理器 / 第三方 Recovery 刷入本 AnyKernel3 包并重启。
+          2. 从旧全功能版切换过来时，请先删除旧版附加的 `/data/adb` 脚本和 `bt-vhci` 模块（本精简版不再提供它们）。
+          3. 本包保留原厂 OPPO hybridswap（ZRAM=m），不附带 zram.zip；如以前装过旧 zram.zip 请先卸载。
+          4. KPN（KPatch-Next）预嵌 Image，AK3 仍安装 kpn.zip 模块；支持 KPM 的环境请勿与内置 KPM 重复使用。
+          EOF
+
+          gh release create "${{ env.TAG_HEAD }}-${{ env.TIME }}" \
+            --repo "${{ github.repository }}" \
+            --title "${{ env.TAG_HEAD }}-${{ env.FULL_VERSION }}" \
+            --notes-file release_notes.md \
+            release_zips/AnyKernel3_*.zip
