@@ -266,7 +266,7 @@ jobs:
             echo "ksuver=$KSU_VERSION" >> $GITHUB_OUTPUT
           elif [[ ${{ github.event.inputs.ksu_type }} == "sukisu" ]]; then
             echo "正在配置 SukiSU Nova（builtin 分支）..."
-            curl -LSs "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" | bash -s builtin
+            curl -LSs "https://git.nya.shirkneko.top:20003/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" | bash -s builtin
             echo 'CONFIG_KSU_FULL_NAME_FORMAT="%TAG_NAME%-%COMMIT_SHA%@cctv18"' >> ./common/arch/arm64/configs/gki_defconfig
             cd ./KernelSU
             KSU_VERSION=35134
@@ -752,8 +752,8 @@ jobs:
       - name: 注入 KPM 宿主（KernelPatch 0.14.0）
         if: inputs.ksu_type == 'sukisu'
         run: |
-          wget -q --no-check-certificate "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU_KernelPatch_patch/releases/download/kpm-ci/kpimg" -O kpimg || exit 0
-          wget -q --no-check-certificate "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU_KernelPatch_patch/releases/download/kpm-ci/kptools-linux" -O kptools-linux || exit 0
+          wget -q --no-check-certificate "https://git.nya.shirkneko.top:20003/shirkneko/SukiSU_KernelPatch_patch/releases/download/kpm-ci/kpimg" -O kpimg || exit 0
+          wget -q --no-check-certificate "https://git.nya.shirkneko.top:20003/shirkneko/SukiSU_KernelPatch_patch/releases/download/kpm-ci/kptools-linux" -O kptools-linux || exit 0
           chmod +x kptools-linux
           IMG=kernel_workspace/common/out/arch/arm64/boot/Image
           ./kptools-linux -p -i "$IMG" -k ./kpimg -o "$IMG.kpm" && mv "$IMG.kpm" "$IMG"
